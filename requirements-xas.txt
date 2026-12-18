@@ -1,1 +1,4 @@
 xraylarch==2025.1.1
+# larch.io imports six without declaring it; six used to come with python-dateutil 2.x,
+# python-dateutil 4 no longer pulls it in, and without it the Athena .prj export fails.
+six==1.17.0
