@@ -18,11 +18,13 @@ import numpy as np
 from core.np_compat import trapezoid
 import pandas as pd
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QProgressDialog, QPushButton,
-    QRadioButton, QScrollArea, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QAbstractItemView, QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication, QButtonGroup,
+    QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
+    QLineEdit, QMenu, QMessageBox, QProgressDialog, QPushButton,
+    QRadioButton, QScrollArea, QScrollBar, QSizePolicy, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -448,10 +450,23 @@ of the identity of a rate, not a detail of formatting.
 # arrhenius and lasocka plots" — from separate FILES as well as from the
 # segments of one cyclic run.
 
-RATE_TAB_TITLE = "Rate series"
-"""Tab caption, and the identity the tab is found by in tests. The tab sits
-between "Calculs" and "Export / Batch" (M5); nothing in this file addresses a
-tab by number, so inserting it moved no existing code."""
+TG_TAB_TITLE = "Tg"
+PROGRAM_TAB_TITLE = "Program"
+CALC_TAB_TITLE = "Peaks / area"
+RATE_TAB_TITLE = "Kinetics"
+EXPORT_TAB_TITLE = "Export"
+"""Tab captions, in tab order. Short nouns a student recognises: the 2.10
+rework renamed "Calculs" (French) to "Peaks / area", "Rate series" to
+"Kinetics" (the tab builds Lasocka / Kissinger series from several heating
+rates) and "Export / Batch" to "Export". Tests find a tab by its caption;
+nothing in this file addresses a tab by number. No "&" in a caption: Qt reads
+it as a keyboard mnemonic."""
+
+DTA_SETTINGS_ADVANCED = "dta/advanced"
+"""Settings key of the Easy / Advanced switch. Easy (the default) hides the
+expert knobs -- detection settings, own baselines, derivative source, plot
+options, batch snapshots -- and never changes a value: a knob set in Advanced
+keeps acting in Easy, and the Tg box says so when it matters."""
 
 PLOT_PAGE_MAIN = 0
 PLOT_PAGE_RATE = 1
@@ -506,6 +521,15 @@ RATE_TABLE_COLUMNS: Tuple[Tuple[str, str], ...] = (
 
 "Value" carries no unit in this tuple because its header follows the °C/K
 switch and is written by `_rate_refresh_table`; every other header is fixed."""
+
+# The main plot. A curve of the record carries this gid: the view is fitted to
+# those lines and to nothing else drawn on the axes.
+_DATA_GID = "prism-dta-data"
+_VIEW_X_MARGIN = 0.02           # of the X range of the curves, on each side
+_VIEW_Y_MARGIN = 0.06           # of the Y range in view, above and below
+_ZOOM_MIN_DRAG_PX = 6.0         # a shorter drag is a click, not a zoom
+_INFO_BOX_W, _INFO_BOX_H = 0.32, 0.22   # the Tg box, as fractions of the axes
+_DERIVATIVE_COLOR = "0.35"      # matplotlib grey level, on the white plot page
 
 RATE_COL_USE = 0
 RATE_COL_SAMPLE = 1
@@ -1169,6 +1193,71 @@ def _scope_for_run(run: Optional[SegmentedRun]) -> DtaScope:
     return scope_from_key(default_scope_key(run), run)
 
 
+class _NoWheelOnFields(QObject):
+    """The mouse wheel never edits a combo box, spin box or slider of this
+    page, focused or not: it scrolls the panel around them instead. Values
+    change by clicking, typing or the arrow keys. (A field keeps focus after
+    typing, so scrolling the panel would otherwise change a setting.)"""
+
+    def eventFilter(self, obj, event):  # noqa: N802 - Qt override
+        if (event.type() == QEvent.Type.Wheel
+                and isinstance(obj, (QAbstractSpinBox, QComboBox, QAbstractSlider))
+                and not isinstance(obj, QScrollBar)):
+            parent = obj.parentWidget()
+            while parent is not None and not isinstance(parent, QAbstractScrollArea):
+                parent = parent.parentWidget()
+            if parent is not None:
+                QApplication.sendEvent(parent.verticalScrollBar(), event)
+            return True
+        return False
+
+
+def _shrinkable(label: QLabel) -> None:
+    """Let a wrapping label be narrower than its text asks for, so one long
+    sentence never sets the width of the panel. The policy is edited in
+    place: setSizePolicy(horizontal, vertical) would build a new one without
+    height-for-width, and the label would then keep the height of its
+    narrowest layout instead of the height of its text."""
+    policy = label.sizePolicy()
+    policy.setHorizontalPolicy(QSizePolicy.Ignored)
+    policy.setHeightForWidth(label.wordWrap())
+    label.setSizePolicy(policy)
+
+
+class _PanelCombo(QComboBox):
+    """A combo box whose closed width does not follow its longest entry (one
+    long column name or model name would push the whole panel wider), and
+    whose list still opens wide enough to read every entry in full."""
+
+    def __init__(self, chars: int = 12) -> None:
+        super().__init__()
+        self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(chars)
+
+    def showPopup(self) -> None:  # noqa: N802 - Qt override
+        view = self.view()
+        wanted = view.sizeHintForColumn(0) + 2 * view.frameWidth()
+        if self.count() > self.maxVisibleItems():
+            wanted += view.verticalScrollBar().sizeHint().width()
+        view.setMinimumWidth(max(self.width(), wanted))
+        super().showPopup()
+
+
+class _NotifyingLabel(QLabel):
+    """A QLabel that calls `on_change` after every setText. The result text is
+    written from several places (compute, scope change, clear, unit switch);
+    the headline above it must follow all of them without each one having to
+    remember it."""
+
+    def __init__(self, text: str, on_change) -> None:
+        super().__init__(text)
+        self._on_change = on_change
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt override
+        super().setText(text)
+        self._on_change()
+
+
 class DtaWorkspace(QWidget):
     def __init__(self, parent: Optional[QWidget] = None, records: Optional[List[Dict[str, Any]]] = None):
         super().__init__(parent)
@@ -1328,38 +1417,72 @@ class DtaWorkspace(QWidget):
     # ------------------------------------------------------------------
 
     def _build_ui(self) -> None:
-        root = QHBoxLayout(self)
+        # Layout (2.10 rework): ONE top bar for what every tab works on --
+        # the file, the scan inside it, the temperature unit, Easy/Advanced --
+        # then the task tabs on the left and the plot on the right. The file
+        # and scan selectors used to sit inside the Tg tab, so a user on the
+        # Program or Kinetics tab could not see which scan they were reading.
+        self._advanced_widgets: List[QWidget] = []
+        """Containers shown only in Advanced mode. Marked by container, never
+        widget by widget, and only ever shown/hidden: see `set_advanced`."""
+        self._picking_window = False
+        self._span_selector = None
+        self._zoom_selector = None
+        self._fitting_y = False
+        self._view_key = None
+        self._info_box = None
+
+        root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(8)
+        root.addWidget(self._build_top_bar())
 
         splitter = QSplitter(Qt.Horizontal)
-        root.addWidget(splitter)
+        splitter.setChildrenCollapsible(False)
+        root.addWidget(splitter, 1)
+        self.splitter = splitter
 
         left = QWidget()
         left.setObjectName("Card")
-        left.setMaximumWidth(440)
+        # Its width is set from its content by `_fit_left_panel` (the fonts
+        # differ between Windows, macOS and Linux); 380 px is only the floor.
+        left.setMinimumWidth(380)
+        self._left_panel = left
         left_layout = QVBoxLayout(left)
 
         self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(False)
         left_layout.addWidget(self.tabs)
 
-        # Tab order is  Tg | Program | Calculs | Rate series | Export / Batch
-        # (MERGED_DECISIONS M5). The Program tab is built after the Tg tab
-        # because it drives `segment_combo`, which the Tg tab owns. Nothing in
-        # this file addresses a tab by number, so inserting "Rate series"
-        # fourth moved no existing code.
-        self.tabs.addTab(self._build_tg_tab(), "Tg")
-        self.tabs.addTab(self._build_program_tab(), "Program")
-        self.tabs.addTab(self._build_calc_tab(), "Calculs")
+        # Tab order: Tg | Program | Peaks / area | Kinetics | Export. The
+        # Program tab is built after the Tg tab because it drives
+        # `segment_combo`, which the top bar owns. Nothing in this file
+        # addresses a tab by number.
+        self.tabs.addTab(self._build_tg_tab(), TG_TAB_TITLE)
+        self.tabs.addTab(self._build_program_tab(), PROGRAM_TAB_TITLE)
+        self.tabs.addTab(self._build_calc_tab(), CALC_TAB_TITLE)
         self._rate_tab = self._build_rate_tab()
         """Kept by IDENTITY rather than by index: `_on_tab_changed` asks which
         widget is showing, so a later tab insertion cannot silently point the
         plot stack at the wrong page."""
         self.tabs.addTab(self._rate_tab, RATE_TAB_TITLE)
-        self.tabs.addTab(self._build_batch_tab(), "Export / Batch")
+        self.tabs.addTab(self._build_batch_tab(), EXPORT_TAB_TITLE)
+        for i, tip in enumerate((
+                "Measure the glass transition (Tg) of the selected scan.",
+                "What the furnace was asked to do (the method in the file) and "
+                "what it did (the segments found in the data).",
+                "Integrate a peak, or find the maximum / minimum in a range.",
+                "Tg or a peak temperature measured at several heating rates, "
+                "fitted with Lasocka, Kissinger, Moynihan, Ozawa or Augis-Bennett.",
+                "Save the result as CSV, the figure as PNG, every segment of "
+                "the file at once, or run a batch over many files.")):
+            self.tabs.setTabToolTip(i, tip)
 
         self.status_label = QLabel("")
         self.status_label.setObjectName("SectionNote")
         self.status_label.setWordWrap(True)
+        _shrinkable(self.status_label)
+        self.status_label.setToolTip("What the last action did.")
         left_layout.addWidget(self.status_label)
 
         splitter.addWidget(left)
@@ -1377,13 +1500,22 @@ class DtaWorkspace(QWidget):
         # reading (SPEC_rate_series C2, MERGED_DECISIONS M5).
         self.plot_stack = QStackedWidget()
         self.plot = PlotWidget(figsize=(7.8, 5.6))
+        self.plot.set_idle_hint("Drag across the plot to zoom in  ·  "
+                                "double-click to see everything")
+        self.plot.canvas.mpl_connect("button_press_event", self._on_plot_press)
         self.ax2 = None
         self.rate_plot = PlotWidget(figsize=(7.2, 5.6))
         self.plot_stack.addWidget(self.plot)        # PLOT_PAGE_MAIN
         self.plot_stack.addWidget(self.rate_plot)   # PLOT_PAGE_RATE
-        right_layout.addWidget(self.plot_stack)
+        right_layout.addWidget(self.plot_stack, 1)
         splitter.addWidget(right)
         splitter.setStretchFactor(1, 1)
+        splitter.setSizes([440, 1000])
+        for canvas_owner, save in ((self.plot, self._save_figure_png),
+                                   (self.rate_plot, self._on_rate_save_png)):
+            self._install_plot_menu(canvas_owner, save)
+        for table in (self.method_table, self.program_table, self.rate_table):
+            self._install_copy_menu(table)
 
         # Last: the guardrail pass needs every widget it enables to exist, and
         # with no data loaded it settles the workspace into the "nothing to
@@ -1406,36 +1538,118 @@ class DtaWorkspace(QWidget):
         # cost one line and finding this one cost a test run.
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
-        self._set_status(
-            "Parallel (improved): each baseline is either a range (linear fit) or a point "
-            "(a line parallel to the other baseline passing through that point)."
-        )
+        # Easy / Advanced: read once, applied once, after every marked
+        # container exists. The wheel guard is installed last so it sees every
+        # combo and field the tabs created.
+        from core.app_settings import app_settings
+        advanced = bool(app_settings().value(DTA_SETTINGS_ADVANCED, False, type=bool))
+        self.set_advanced(advanced)
+        self._wheel_guard = _NoWheelOnFields(self)
+        for w in self.findChildren(QWidget):
+            if isinstance(w, (QAbstractSpinBox, QComboBox, QAbstractSlider)) \
+                    and not isinstance(w, QScrollBar):
+                w.installEventFilter(self._wheel_guard)
+        for lab in self.findChildren(QLabel):
+            if lab.wordWrap():
+                _shrinkable(lab)
+        self._fit_left_panel()
+        # Owned by the page, so a pending fit can never run after the page is
+        # deleted (a free-standing single shot did, on a deleted tab widget).
+        self._fit_timer = QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.setInterval(0)
+        self._fit_timer.timeout.connect(self._fit_left_panel)
+        self.setAcceptDrops(True)
+        self._draw_empty_state()
+        self._set_status("Open a file to start: Open… in the bar above, "
+                         "or drop a thermal-analysis export on this page.")
 
-    def _build_tg_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
+    # ------------------------------------------------------------------
+    # Top bar, Easy / Advanced, empty state, drag-and-drop, context menus
+    # ------------------------------------------------------------------
 
-        data_box = QGroupBox("Data")
-        data_form = QVBoxLayout(data_box)
-        self.file_label = QLabel("No file loaded")
-        self.file_label.setWordWrap(True)
-        data_form.addWidget(self.file_label)
+    def _fit_left_panel(self) -> None:
+        """Make the control panel as wide as its widest tab needs with the
+        fonts in use, so that no control is cut off and no tab is pushed behind
+        a scroll arrow. A fixed pixel width fits Segoe UI on Windows and clips
+        the wider fonts of macOS and Linux."""
+        panel = getattr(self, "_left_panel", None)
+        if panel is None:
+            return
+        for i in range(self.tabs.count()):
+            for area in self.tabs.widget(i).findChildren(QScrollArea):
+                inner = area.widget()
+                if inner is None:
+                    continue
+                area.setMinimumWidth(inner.minimumSizeHint().width()
+                                     + area.verticalScrollBar().sizeHint().width()
+                                     + 2 * area.frameWidth())
+        self.tabs.setMinimumWidth(self.tabs.tabBar().sizeHint().width() + 4)
+        need = max(380, panel.minimumSizeHint().width())
+        panel.setMinimumWidth(need)
+        panel.setMaximumWidth(max(640, need + 160))   # the plot keeps the rest
 
-        rec_row = QHBoxLayout()
-        rec_row.addWidget(QLabel("Imported"))
-        self.record_combo = QComboBox()
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
+        self._fit_left_panel()
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().changeEvent(event)
+        # A new theme or text size changes what the panel needs. Deferred: the
+        # child widgets are restyled after this event.
+        timer = getattr(self, "_fit_timer", None)
+        if timer is not None and event.type() in (QEvent.Type.StyleChange,
+                                                  QEvent.Type.FontChange):
+            timer.start()
+
+    def _build_top_bar(self) -> QWidget:
+        """File · Scan · Unit on one line, the reading of the scan under it.
+
+        The widgets keep the names they had inside the Tg tab
+        (`record_combo`, `segment_combo`, `temp_c_btn`/`temp_k_btn`,
+        `file_label`, `scope_note_label`): only where they sit changed.
+        """
+        bar = QFrame()
+        bar.setObjectName("DtaTopBar")
+        outer = QVBoxLayout(bar)
+        outer.setContentsMargins(10, 8, 10, 8)
+        outer.setSpacing(4)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+
+        open_btn = QPushButton("Open…")
+        open_btn.setToolTip("Open a thermal-analysis text export (TA Instruments "
+                            "SDT/DSC .txt, or a plain .txt/.dat/.asc table) in "
+                            "this page. Files imported in the Library appear in "
+                            "the File list.")
+        open_btn.clicked.connect(self._on_open)
+        self.open_btn = open_btn
+        reload_btn = QPushButton("Reload")
+        reload_btn.setToolTip("Read the opened file again from disk.")
+        reload_btn.clicked.connect(self._on_reload)
+        self.reload_btn = reload_btn
+        row.addWidget(open_btn)
+        row.addWidget(reload_btn)
+        self._mark_advanced(reload_btn)
+
+        lbl = QLabel("File")
+        lbl.setObjectName("TopBarLabel")
+        row.addWidget(lbl)
+        self.record_combo = _PanelCombo(8)
         self.record_combo.addItems(list(self._record_lookup.keys()))
+        self.record_combo.setToolTip("Thermal records imported in the Library. "
+                                     "Pick one to analyse it here.")
         self.record_combo.currentIndexChanged.connect(self._load_selected_record)
-        rec_row.addWidget(self.record_combo, 1)
-        data_form.addLayout(rec_row)
+        row.addWidget(self.record_combo, 2)
 
-        seg_row = QHBoxLayout()
-        seg_row.addWidget(QLabel("Scope"))
-        self.segment_combo = QComboBox()
+        lbl = QLabel("Scan")
+        lbl.setObjectName("TopBarLabel")
+        row.addWidget(lbl)
+        self.segment_combo = _PanelCombo(10)
         self.segment_combo.setToolTip(
             "Which part of the record every tab works on.\n\n"
             "A multi-step or cyclic run is split into segments (heat / cool / "
-            "hold) and each one is analysed on its own. Tg, Calculs and the "
+            "hold) and each one is analysed on its own. Tg, Peaks / area and the "
             "result CSV need a single segment: a tangent construction is "
             "defined on one monotone scan, and eight passes over the same "
             "temperatures are not one. The aggregate views are for looking, "
@@ -1443,41 +1657,14 @@ class DtaWorkspace(QWidget):
         )
         self.segment_combo.setEnabled(False)
         self.segment_combo.currentIndexChanged.connect(self._on_segment_changed)
-        seg_row.addWidget(self.segment_combo, 1)
-        data_form.addLayout(seg_row)
+        row.addWidget(self.segment_combo, 3)
 
-        self.scope_note_label = QLabel("")
-        self.scope_note_label.setObjectName("SectionNote")
-        self.scope_note_label.setWordWrap(True)
-        data_form.addWidget(self.scope_note_label)
-
-        btn_row = QHBoxLayout()
-        open_btn = QPushButton("Open…")
-        open_btn.clicked.connect(self._on_open)
-        reload_btn = QPushButton("Reload")
-        reload_btn.clicked.connect(self._on_reload)
-        btn_row.addWidget(open_btn)
-        btn_row.addWidget(reload_btn)
-        data_form.addLayout(btn_row)
-        layout.addWidget(data_box)
-
-        plot_box = QGroupBox("Plot")
-        plot_form = QFormLayout(plot_box)
-        self.x_combo = QComboBox()
-        self.y_combo = QComboBox()
-        self.dy_combo = QComboBox()
-        self.x_combo.currentTextChanged.connect(self._on_x_change)
-        self.y_combo.currentTextChanged.connect(self._on_y_change)
-        self.dy_combo.currentTextChanged.connect(self._refresh_plot)
-        plot_form.addRow("X", self.x_combo)
-
-        unit_row = QHBoxLayout()
         self.temp_c_btn = QPushButton("°C")
         self.temp_k_btn = QPushButton("K")
         switch_tip = (
             "Switch the temperature axis, Tg results, and window/baseline "
             "ranges between °C and K (applies workspace-wide, including the "
-            "Calculs tab). Existing range values and any computed Tg are "
+            "Peaks / area tab). Existing range values and any computed Tg are "
             "converted in place, not reinterpreted. Disabled when the "
             "current X column isn't a recognized temperature axis."
         )
@@ -1493,125 +1680,502 @@ class DtaWorkspace(QWidget):
         self.temp_unit_group.addButton(self.temp_k_btn, 1)
         self.temp_c_btn.toggled.connect(self._on_temp_unit_toggled)
         self.temp_k_btn.toggled.connect(self._on_temp_unit_toggled)
-        unit_row.addWidget(self.temp_c_btn)
-        unit_row.addWidget(self.temp_k_btn)
-        unit_row.addStretch(1)
-        plot_form.addRow("Temp. unit", unit_row)
+        unit = QHBoxLayout()
+        unit.setSpacing(0)
+        unit.addWidget(self.temp_c_btn)
+        unit.addWidget(self.temp_k_btn)
+        row.addLayout(unit)
 
-        plot_form.addRow("Y", self.y_combo)
+        from PySide6.QtGui import QKeySequence, QShortcut
+        advanced_keys = QKeySequence("Ctrl+Shift+A")
+        self.advanced_check = QCheckBox("Advanced")
+        self.advanced_check.setToolTip(
+            "Show the expert settings: X column and derivative source, plot "
+            "options, your own baselines, segment detection, batch snapshots. "
+            "Switching only shows or hides them; no value changes. "
+            f"Shortcut: {advanced_keys.toString(QKeySequence.NativeText)}.")
+        self.advanced_check.toggled.connect(self._on_advanced_toggled)
+        row.addWidget(self.advanced_check)
+        self._advanced_shortcut = QShortcut(advanced_keys, self)
+        self._advanced_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+        self._advanced_shortcut.activated.connect(self.advanced_check.toggle)
+
+        guide_btn = QPushButton("Guide")
+        guide_btn.setToolTip("Open the Thermal guide (Help > Module guides > Thermal) "
+                             "in its own window; work can continue beside it.")
+        guide_btn.clicked.connect(self._show_guide)
+        row.addWidget(guide_btn)
+        outer.addLayout(row)
+
+        info = QHBoxLayout()
+        info.setSpacing(12)
+        self.file_label = QLabel("No file loaded")
+        self.file_label.setObjectName("SectionNote")
+        self.file_label.setToolTip("The file and sample on screen.")
+        info.addWidget(self.file_label, 0, Qt.AlignTop)
+        self.scope_note_label = QLabel("")
+        self.scope_note_label.setObjectName("SectionNote")
+        self.scope_note_label.setWordWrap(True)
+        _shrinkable(self.scope_note_label)
+        self.scope_note_label.setToolTip("What the selected scan is, and anything "
+                                         "measured about it that deserves a check.")
+        info.addWidget(self.scope_note_label, 1)
+        outer.addLayout(info)
+        return bar
+
+    def _mark_advanced(self, *widgets: QWidget) -> None:
+        self._advanced_widgets.extend(widgets)
+
+    @property
+    def advanced(self) -> bool:
+        return bool(self.advanced_check.isChecked())
+
+    def set_advanced(self, on: bool) -> None:
+        """Show (on) or hide the Advanced containers. Never changes a value."""
+        on = bool(on)
+        if self.advanced_check.isChecked() != on:
+            self.advanced_check.blockSignals(True)
+            self.advanced_check.setChecked(on)
+            self.advanced_check.blockSignals(False)
+        for w in self._advanced_widgets:
+            w.setVisible(on)
+        self._refresh_easy_notes()
+        self._fit_left_panel()
+
+    def _on_advanced_toggled(self, on: bool) -> None:
+        self.set_advanced(on)
+        from core.app_settings import app_settings
+        app_settings().setValue(DTA_SETTINGS_ADVANCED, bool(on))
+        self._set_status("Advanced mode: every setting is shown." if on else
+                         "Easy mode: expert settings are hidden; their values "
+                         "still apply.")
+
+    def _refresh_easy_notes(self) -> None:
+        """In Easy mode, say when a hidden Advanced setting is acting."""
+        label = getattr(self, "easy_note_label", None)
+        if label is None:
+            return
+        bits = []
+        if not self.advanced:
+            if self.manual_compute_check.isChecked():
+                bits.append("Your own baselines (Advanced) are in use.")
+            if self.dy_combo.currentText() not in ("", "(same)"):
+                bits.append(f"Derivative source: {self.dy_combo.currentText()} (Advanced).")
+            if self.smooth_group.checkedId() == 1:
+                bits.append("Derivative smoothing is on (Advanced).")
+            if self.invert_y_check.isChecked():
+                bits.append("The signal is inverted (Advanced).")
+            default_x = getattr(self, "_default_x_col", "")
+            x_now = self.x_combo.currentText()
+            if (default_x and x_now and x_now != default_x
+                    and not getattr(self, "_x_forced_time", False)):
+                bits.append(f"X axis: {x_now} (Advanced).")
+            if self._seg_config != SegmentationConfig():
+                bits.append("Segment detection settings were changed "
+                            "(Advanced, Program tab).")
+        label.setText(" ".join(bits))
+        label.setVisible(bool(bits))
+
+    def _show_guide(self) -> None:
+        """The Thermal module guide in a non-modal window kept on this page."""
+        from core.qt_help import MODULE_GUIDES, HelpDialog
+        dlg = getattr(self, "_guide_dialog", None)
+        if dlg is None:
+            dlg = HelpDialog(self, html=MODULE_GUIDES["Thermal"], title="Thermal guide")
+            dlg.setModal(False)
+            self._guide_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+
+    def _draw_empty_state(self) -> None:
+        """Bare 0..1 axes say nothing: say what to do next instead."""
+        if self.df is not None:
+            return
+        ax = self.plot.ax
+        ax.clear()
+        ax.text(0.5, 0.55, "No thermal data yet", transform=ax.transAxes,
+                ha="center", va="center", fontsize=13)
+        ax.text(0.5, 0.45, "Open… in the bar above, pick a file imported in the "
+                "Library,\nor drop a DTA / DSC / TGA export on this page.",
+                transform=ax.transAxes, ha="center", va="center", fontsize=9,
+                color="0.4")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        self.plot.canvas.draw_idle()
+
+    @staticmethod
+    def _dropped_paths(event) -> List[Path]:
+        md = event.mimeData()
+        if not md.hasUrls():
+            return []
+        return [Path(u.toLocalFile()) for u in md.urls()
+                if u.isLocalFile() and Path(u.toLocalFile()).is_file()]
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if self._dropped_paths(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:  # noqa: N802 - Qt override
+        paths = self._dropped_paths(event)
+        if not paths:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        if self.tabs.currentWidget() is self._rate_tab:
+            # On the Kinetics tab a dropped file is a row of the series (one
+            # specimen per rate), whether one file is dropped or several.
+            self.rate_add_files(paths)
+            return
+        try:
+            self.load_file(paths[0])
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not open the file",
+                                f"{paths[0].name} could not be read as a thermal-"
+                                f"analysis export.\n\n{exc}\n\nImport it in the Library "
+                                "instead (Custom import lets you pick the columns).")
+            return
+        if len(paths) > 1:
+            self._set_status(f"Opened {paths[0].name}; {len(paths) - 1} more file(s) "
+                             "ignored. Drop several files on the Kinetics tab to "
+                             "build a rate series.")
+
+    def _install_plot_menu(self, plot: PlotWidget, save) -> None:
+        """Right-click on a plot: save, copy the image, reset the view."""
+        canvas = plot.canvas
+        canvas.setContextMenuPolicy(Qt.CustomContextMenu)
+
+        def _menu(pos) -> None:
+            if plot.toolbar.mode:          # zoom / pan use the right button
+                return
+            menu = QMenu(canvas)
+            menu.addAction("Save figure as PNG…", save)
+            def _copy_image() -> None:
+                QApplication.clipboard().setPixmap(canvas.grab())
+                self._set_status("Figure copied to the clipboard as an image.")
+
+            menu.addAction("Copy image", _copy_image)
+            if plot is self.plot:
+                menu.addSeparator()
+                on_window = menu.addAction("Zoom on the Tg window", self.zoom_to_window)
+                on_window.setEnabled(self._window_in_view() is not None)
+                menu.addAction("Show everything (double-click)", self.show_all)
+            else:
+                menu.addAction("Reset view", plot.toolbar.home)
+            menu.exec(canvas.mapToGlobal(pos))
+
+        canvas.customContextMenuRequested.connect(_menu)
+
+    @staticmethod
+    def table_tsv(table: QTableWidget, rows: Optional[Sequence[int]] = None) -> str:
+        """`rows` of `table` (all when None) as tab-separated text with the
+        header line, ready to paste in Excel or Origin."""
+        cols = range(table.columnCount())
+        head = [table.horizontalHeaderItem(c).text() if table.horizontalHeaderItem(c) else ""
+                for c in cols]
+        lines = ["\t".join(head)]
+        def cell(r: int, c: int) -> str:
+            item = table.item(r, c)
+            if item is None:
+                return ""
+            text = item.text()
+            if not text and item.flags() & Qt.ItemIsUserCheckable:
+                # a tick box with no text (the "Use" column of the Kinetics
+                # rows): without this a pasted table cannot tell which rows
+                # were left out of the fit
+                return "yes" if item.checkState() == Qt.Checked else "no"
+            # a tab or a line break inside a cell would shift the pasted columns
+            return " ".join(text.replace("\t", " ").split())
+
+        for r in (range(table.rowCount()) if rows is None else rows):
+            lines.append("\t".join(cell(r, c) for c in cols))
+        return "\n".join(lines)
+
+    def _install_copy_menu(self, table: QTableWidget) -> None:
+        """Right-click on a read-only table: copy rows as TSV. A table that
+        already has its own menu (the Kinetics rows) adds the copy entries
+        there instead."""
+        if table.contextMenuPolicy() == Qt.CustomContextMenu:
+            return
+        table.setContextMenuPolicy(Qt.CustomContextMenu)
+
+        def _menu(pos) -> None:
+            menu = QMenu(table)
+            self._add_copy_actions(menu, table)
+            menu.exec(table.viewport().mapToGlobal(pos))
+
+        table.customContextMenuRequested.connect(_menu)
+
+    def _add_copy_actions(self, menu: QMenu, table: QTableWidget) -> None:
+        def _copy(selected_only: bool) -> None:
+            rows = (sorted({i.row() for i in table.selectedIndexes()})
+                    if selected_only else None)
+            if selected_only and not rows:
+                self._set_status("No row is selected: nothing was copied.")
+                return
+            QApplication.clipboard().setText(self.table_tsv(table, rows))
+            n = table.rowCount() if rows is None else len(rows)
+            self._set_status(f"Copied {n} row{'' if n == 1 else 's'} with the "
+                             "header line; paste in a spreadsheet.")
+        menu.addAction("Copy selected rows", lambda: _copy(True))
+        menu.addAction("Copy whole table", lambda: _copy(False))
+
+    # ------------------------------------------------------------------
+    # Tg tab
+    # ------------------------------------------------------------------
+
+    def _build_tg_tab(self) -> QWidget:
+        tab = QWidget()
+        outer = QVBoxLayout(tab)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        inner = QWidget()
+        layout = QVBoxLayout(inner)
+        scroll.setWidget(inner)
+        outer.addWidget(scroll)
+
+        hint = QLabel("<b>1</b> Pick a heating scan in the bar above. "
+                      "<b>2</b> Set the window around the step: type it, or "
+                      "press <i>Select on plot</i> and drag across the step. "
+                      "<b>3</b> Press <i>Compute Tg</i>.")
+        hint.setObjectName("StepHint")
+        hint.setWordWrap(True)
+        _shrinkable(hint)
+        layout.addWidget(hint)
+
+        plot_box = QGroupBox("Curve")
+        plot_form = QFormLayout(plot_box)
+        self.x_combo = _PanelCombo()
+        self.y_combo = _PanelCombo()
+        self.dy_combo = _PanelCombo()
+        self.x_combo.setToolTip("Abscissa. Temperature for a Tg; the scan "
+                                "selector puts time here on a hold or the whole run.")
+        self.y_combo.setToolTip("The signal the Tg step is read on (heat flow, "
+                                "DSC, DTA, ...).")
+        self.dy_combo.setToolTip("The column the derivative (|dY| max method and "
+                                 "the dY overlay) is taken of. (same) = the signal above.")
+        self.x_combo.currentTextChanged.connect(self._on_x_change)
+        self.y_combo.currentTextChanged.connect(self._on_y_change)
+        self.dy_combo.currentTextChanged.connect(self._refresh_plot)
+        self.dy_combo.currentTextChanged.connect(lambda _t: self._refresh_easy_notes())
+        plot_form.addRow("Signal", self.y_combo)
+        plot_form.addRow("X axis", self.x_combo)
         plot_form.addRow("dY source", self.dy_combo)
 
-        opt_row = QHBoxLayout()
+        opt_row = QWidget()
+        opt_lay = QGridLayout(opt_row)
+        opt_lay.setContentsMargins(0, 0, 0, 0)
         self.invert_y_check = QCheckBox("Invert Y")
-        self.show_deriv_check = QCheckBox("dY overlay")
-        self.explicit_check = QCheckBox("Explicit")
+        self.invert_y_check.setToolTip(
+            "Flip the sign of the signal (exo up or exo down). The flipped "
+            "signal is what is analysed: an area changes sign, and Find max "
+            "and Find min swap.")
+        self.invert_y_check.toggled.connect(lambda _c: self._refresh_easy_notes())
+        self.show_deriv_check = QCheckBox("Show dY")
+        self.show_deriv_check.setToolTip("Overlay the derivative on a second axis. Its "
+                                         "scale follows the region shown.")
+        # "Explicit" is read by nothing in this module (dead since the port
+        # from the Tk tool); the attribute stays for compatibility, but a
+        # control that changes nothing is not put in front of a user.
+        self.explicit_check = QCheckBox("Explicit", opt_row)
         self.explicit_check.setChecked(True)
+        self.explicit_check.setVisible(False)
         for cb in (self.invert_y_check, self.show_deriv_check, self.explicit_check):
             cb.stateChanged.connect(self._refresh_plot)
-            opt_row.addWidget(cb)
-        plot_form.addRow(opt_row)
+        opt_lay.addWidget(self.invert_y_check, 0, 0)
+        opt_lay.addWidget(self.show_deriv_check, 0, 1)
 
-        smooth_row = QHBoxLayout()
-        smooth_row.addWidget(QLabel("Smooth dY (MA10)"))
         self.smooth_group = QButtonGroup(self)
-        smooth_off = QRadioButton("Off")
-        smooth_on = QRadioButton("On")
+        smooth_off = QRadioButton("Raw dY")
+        smooth_on = QRadioButton("Smoothed dY (10-point mean)")
+        smooth_off.setToolTip("Derivative of the signal as measured.")
+        smooth_on.setToolTip("The derivative smoothed by a 10-point moving "
+                             "average (the signal itself is never smoothed): "
+                             "a steadier |dY| max on a noisy trace.")
         smooth_off.setChecked(True)
         self.smooth_group.addButton(smooth_off, 0)
         self.smooth_group.addButton(smooth_on, 1)
         smooth_off.toggled.connect(self._refresh_plot)
-        smooth_row.addWidget(smooth_off)
-        smooth_row.addWidget(smooth_on)
-        plot_form.addRow(smooth_row)
+        smooth_off.toggled.connect(lambda _c: self._refresh_easy_notes())
+        opt_lay.addWidget(smooth_off, 1, 0)
+        opt_lay.addWidget(smooth_on, 2, 0, 1, 3)
+        opt_lay.setColumnStretch(2, 1)
+        plot_form.addRow(opt_row)
         layout.addWidget(plot_box)
+        for w in (self.x_combo, self.dy_combo, opt_row):
+            self._mark_advanced(w)
+            label = plot_form.labelForField(w)
+            if label is not None:
+                self._mark_advanced(label)
 
         tg_box = QGroupBox("Tg")
         tg_layout = QVBoxLayout(tg_box)
 
-        method_row = QHBoxLayout()
+        method_grid = QGridLayout()
+        method_grid.addWidget(QLabel("Method"), 0, 0)
         self.method_group = QButtonGroup(self)
-        self.method_double = QRadioButton("Double")
-        self.method_parallel = QRadioButton("Parallel (improved)")
+        self.method_double = QRadioButton("Double tangent")
+        self.method_parallel = QRadioButton("Parallel tangent")
         self.method_deriv = QRadioButton("|dY| max")
+        self.method_double.setToolTip(
+            "Classic onset: intersection of the low-temperature baseline with "
+            "the tangent at the inflection.")
+        self.method_parallel.setToolTip(
+            "Improved construction: two parallel baselines (each a range or a "
+            "point), Tg where the signal is half-way between them. The default.")
+        self.method_deriv.setToolTip(
+            "Inflection point: the temperature of the largest |dY/dX|. "
+            "Systematically higher than an onset; say which one you quote.")
         self.method_parallel.setChecked(True)
+        for i, btn in enumerate((self.method_parallel, self.method_double, self.method_deriv)):
+            btn.toggled.connect(self._refresh_plot)
+            method_grid.addWidget(btn, i, 1)
         for i, btn in enumerate((self.method_double, self.method_parallel, self.method_deriv)):
             self.method_group.addButton(btn, i)
-            btn.toggled.connect(self._refresh_plot)
-            method_row.addWidget(btn)
-        tg_layout.addLayout(method_row)
+        method_grid.setColumnStretch(1, 1)
+        tg_layout.addLayout(method_grid)
+        method_note = QLabel("All three are always computed; the choice sets "
+                             "which construction is drawn and headlined.")
+        method_note.setObjectName("SectionNote")
+        method_note.setWordWrap(True)
+        _shrinkable(method_note)
+        tg_layout.addWidget(method_note)
 
         window_row = QHBoxLayout()
         window_row.addWidget(QLabel("Window"))
         self.xmin_edit = QLineEdit("350")
         self.xmax_edit = QLineEdit("700")
+        self.xmin_edit.setToolTip("Low end of the temperature range that holds "
+                                  "the Tg step and some baseline on each side.")
+        self.xmax_edit.setToolTip("High end of the Tg window.")
         for edit in (self.xmin_edit, self.xmax_edit):
             # textEdited, NOT textChanged: setText() (a record load, a °C/K
             # conversion, a segment-derived default) must not be mistaken for
             # the user choosing a window.
             edit.textEdited.connect(self._on_window_edited)
-        window_row.addWidget(self.xmin_edit)
-        window_row.addWidget(QLabel("→"))
-        window_row.addWidget(self.xmax_edit)
+            edit.setMinimumWidth(64)
+        window_row.addWidget(self.xmin_edit, 1)
+        window_row.addWidget(QLabel("to"))
+        window_row.addWidget(self.xmax_edit, 1)
+        self.window_unit_label = QLabel("°C")
+        self.window_unit_label.setToolTip("Unit of the window: the X axis unit.")
+        window_row.addWidget(self.window_unit_label)
+        self.pick_window_btn = QPushButton("Select on plot")
+        self.pick_window_btn.setCheckable(True)
+        self.pick_window_btn.setToolTip(
+            "Then drag across the Tg step on the plot: the window is set from "
+            "the drag and Tg is computed. Esc or a second press cancels.")
+        self.pick_window_btn.toggled.connect(self._on_pick_window_toggled)
         tg_layout.addLayout(window_row)
+        pick_row = QHBoxLayout()
+        pick_row.addWidget(self.pick_window_btn)
+        pick_row.addStretch(1)
+        tg_layout.addLayout(pick_row)
 
-        ranges_box = QGroupBox("Manual ranges (shared)")
+        ranges_box = QGroupBox("Your own baselines (optional)")
+        ranges_box.setToolTip(
+            "Leave empty for automatic baselines. A baseline is a range "
+            "(straight-line fit) or one point (a line parallel to the other "
+            "baseline through that point).")
         ranges_layout = QVBoxLayout(ranges_box)
-
-        self.low_min_edit, self.low_max_edit, self.low_point_edit, self.low_use_point_check = self._baseline_row(
-            ranges_layout, "LOW"
-        )
-        slope_row = QHBoxLayout()
-        slope_row.addWidget(QLabel("SLOPE:"))
+        self.manual_compute_check = QCheckBox("Use these baselines")
+        self.manual_compute_check.setToolTip(
+            "Compute with the ranges below instead of the automatic baselines.")
+        self.manual_compute_check.toggled.connect(lambda _c: self._refresh_easy_notes())
+        ranges_layout.addWidget(self.manual_compute_check)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(6)
+        for col, text in enumerate(("", "From", "To", "", "Point")):
+            if text:
+                h = QLabel(text)
+                h.setObjectName("SectionNote")
+                grid.addWidget(h, 0, col)
+        self.low_min_edit, self.low_max_edit, self.low_point_edit, self.low_use_point_check = \
+            self._baseline_row(grid, 1, "Low", "Baseline below the step.")
+        slope_label = QLabel("Slope")
+        slope_label.setToolTip("Range of the steepest part of the step "
+                               "(double tangent only).")
+        grid.addWidget(slope_label, 2, 0)
         self.slope_min_edit = QLineEdit()
         self.slope_max_edit = QLineEdit()
-        slope_row.addWidget(self.slope_min_edit)
-        slope_row.addWidget(QLabel("→"))
-        slope_row.addWidget(self.slope_max_edit)
-        slope_row.addWidget(QLabel("(Double Tangent only)"))
-        ranges_layout.addLayout(slope_row)
-
-        self.high_min_edit, self.high_max_edit, self.high_point_edit, self.high_use_point_check = self._baseline_row(
-            ranges_layout, "HIGH"
-        )
+        self.slope_min_edit.setToolTip("Start of the inflection range (double tangent only).")
+        self.slope_max_edit.setToolTip("End of the inflection range (double tangent only).")
+        grid.addWidget(self.slope_min_edit, 2, 1)
+        grid.addWidget(self.slope_max_edit, 2, 2)
+        self.high_min_edit, self.high_max_edit, self.high_point_edit, self.high_use_point_check = \
+            self._baseline_row(grid, 3, "High", "Baseline above the step.")
+        ranges_layout.addLayout(grid)
         tg_layout.addWidget(ranges_box)
+        self._mark_advanced(ranges_box)
 
         action_row = QHBoxLayout()
-        self.manual_compute_check = QCheckBox("Manual")
-        action_row.addWidget(self.manual_compute_check)
-        compute_btn = QPushButton("Compute")
+        compute_btn = QPushButton("Compute Tg")
         compute_btn.setObjectName("Primary")
+        compute_btn.setToolTip("Measure Tg in the window with all three methods.")
         compute_btn.clicked.connect(self._compute)
         self.compute_btn = compute_btn
         clear_btn = QPushButton("Clear")
+        clear_btn.setToolTip("Forget the Tg of this scan.")
         clear_btn.clicked.connect(self._clear_results)
         redraw_btn = QPushButton("Redraw")
+        redraw_btn.setToolTip("Draw the plot again.")
         redraw_btn.clicked.connect(self._refresh_plot)
-        action_row.addWidget(compute_btn)
-        action_row.addWidget(clear_btn)
-        action_row.addWidget(redraw_btn)
+        action_row.addWidget(compute_btn, 2)
+        action_row.addWidget(clear_btn, 1)
+        action_row.addWidget(redraw_btn, 1)
+        self._mark_advanced(redraw_btn)
         tg_layout.addLayout(action_row)
 
-        self.result_label = QLabel("Tg: —")
+        self.easy_note_label = QLabel("")
+        self.easy_note_label.setObjectName("CheckNote")
+        self.easy_note_label.setWordWrap(True)
+        _shrinkable(self.easy_note_label)
+        self.easy_note_label.setVisible(False)
+        tg_layout.addWidget(self.easy_note_label)
+
+        self.result_headline = QLabel("Tg: —")
+        self.result_headline.setObjectName("ResultHeadline")
+        self.result_headline.setWordWrap(True)
+        _shrinkable(self.result_headline)
+        self.result_headline.setToolTip("Tg of the selected method. Every method "
+                                        "and every check is listed below.")
+        self.result_headline.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        tg_layout.addWidget(self.result_headline)
+        self.result_label = _NotifyingLabel("Tg: —", self._refresh_headline)
+        self.result_label.setObjectName("ResultDetails")
         self.result_label.setWordWrap(True)
+        _shrinkable(self.result_label)
+        self.result_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.result_label.setToolTip("All three methods, the baselines used, and "
+                                     "the checks. Select the text to copy it.")
         tg_layout.addWidget(self.result_label)
         layout.addWidget(tg_box)
         layout.addStretch(1)
+        self.method_group.idToggled.connect(lambda *_a: self._refresh_headline())
+        self.result_label.setVisible(False)     # says "Tg: —", as the headline does
         return tab
 
-    def _baseline_row(self, parent_layout: QVBoxLayout, label: str):
-        row = QHBoxLayout()
-        row.addWidget(QLabel(f"{label}:"))
+    def _baseline_row(self, grid: QGridLayout, row: int, label: str, tip: str):
+        name = QLabel(label)
+        name.setToolTip(tip)
+        grid.addWidget(name, row, 0)
         vmin = QLineEdit()
         vmax = QLineEdit()
-        row.addWidget(vmin)
-        row.addWidget(QLabel("→"))
-        row.addWidget(vmax)
-        use_point = QCheckBox("Use point")
-        row.addWidget(use_point)
-        row.addWidget(QLabel("Point:"))
+        vmin.setToolTip(f"{label} baseline: start of the range.")
+        vmax.setToolTip(f"{label} baseline: end of the range.")
+        grid.addWidget(vmin, row, 1)
+        grid.addWidget(vmax, row, 2)
+        use_point = QCheckBox("point")
+        use_point.setToolTip(f"Use one point instead of a range for the {label.lower()} "
+                             "baseline: a line parallel to the other baseline "
+                             "through that point.")
+        grid.addWidget(use_point, row, 3)
         vpt = QLineEdit()
-        row.addWidget(vpt)
-        parent_layout.addLayout(row)
+        vpt.setToolTip(f"{label} baseline point.")
+        grid.addWidget(vpt, row, 4)
 
         def _toggle(checked: bool):
             vmin.setEnabled(not checked)
@@ -1622,6 +2186,346 @@ class DtaWorkspace(QWidget):
         use_point.toggled.connect(_toggle)
         _toggle(False)
         return vmin, vmax, vpt, use_point
+
+    # ---- window picking on the plot -----------------------------------
+    def _on_pick_window_toggled(self, on: bool) -> None:
+        if not on:
+            self._stop_window_pick()
+            return
+        if self.df is None or not self.compute_btn.isEnabled():
+            self.pick_window_btn.blockSignals(True)
+            self.pick_window_btn.setChecked(False)
+            self.pick_window_btn.blockSignals(False)
+            self._set_status(self.compute_btn.toolTip() if self.df is not None
+                             else "Open a file first.")
+            return
+        toolbar = self.plot.toolbar
+        if toolbar.mode == "zoom rect":
+            toolbar.zoom()
+        elif toolbar.mode == "pan/zoom":
+            toolbar.pan()
+        self._picking_window = True
+        self._arm_selectors()
+        self._set_status("Drag across the Tg step on the plot (Esc cancels).")
+
+    def _stop_window_pick(self) -> None:
+        self._picking_window = False
+        self._arm_selectors()           # a drag is a zoom again
+        if self.pick_window_btn.isChecked():
+            self.pick_window_btn.blockSignals(True)
+            self.pick_window_btn.setChecked(False)
+            self.pick_window_btn.blockSignals(False)
+
+    def _cancel_window_pick(self) -> None:
+        """The view under an armed selection changed (scan, tab, record or
+        unit): the drag would be read in the wrong unit, or land on a view
+        with no Tg. Disarm, and say so."""
+        if self._picking_window:
+            self._stop_window_pick()
+            self._set_status("Window selection cancelled: the view changed. "
+                             "Press Select on plot again.")
+
+    def _on_window_span(self, lo: float, hi: float) -> None:
+        self._stop_window_pick()
+        if self.df is None or not self.compute_btn.isEnabled():
+            self._set_status("No window was set: select one heating or cooling "
+                             "scan in the bar above first.")
+            return
+        if not (np.isfinite(lo) and np.isfinite(hi)) or hi - lo <= 0:
+            self._set_status("That drag had no width; press Select on plot again.")
+            return
+        self.set_window(lo, hi)
+        if self.compute_btn.isEnabled():
+            self._compute()
+
+    # ---- the view: the data, a region picked by a drag ----------------
+    def _data_lines(self, ax=None) -> List[Any]:
+        """The curves of the record on `ax` (every axes when None): what the
+        view is fitted to. Baselines, tangents, markers and shading are not
+        tagged, so they never stretch the axes."""
+        axes = [ax] if ax is not None else [self.plot.ax, self.ax2]
+        return [ln for a in axes if a is not None
+                for ln in a.get_lines() if ln.get_gid() == _DATA_GID]
+
+    def _fit_y(self, ax) -> None:
+        """Y limits of `ax` = its curves inside the X range on screen, plus a
+        margin. Nothing is changed when no point of a curve is in view.
+
+        The X range is read on the MAIN axes. Every axes of this plot shares
+        its X, but matplotlib tells the main axes of a change before it moves
+        the others: asked for its own range at that moment, the second axis
+        still gives the previous one, and is fitted to a region that is no
+        longer on screen.
+        """
+        x_lo, x_hi = sorted(self.plot.ax.get_xlim())
+        lo, hi = np.inf, -np.inf
+        for ln in self._data_lines(ax):
+            x = np.asarray(ln.get_xdata(), dtype=float)
+            y = np.asarray(ln.get_ydata(), dtype=float)
+            if x.shape != y.shape:
+                continue
+            inside = np.isfinite(x) & np.isfinite(y) & (x >= x_lo) & (x <= x_hi)
+            if inside.any():
+                lo = min(lo, float(y[inside].min()))
+                hi = max(hi, float(y[inside].max()))
+        if not (np.isfinite(lo) and np.isfinite(hi)):
+            return
+        pad = _VIEW_Y_MARGIN * (hi - lo) if hi > lo else (abs(hi) * 0.05 or 1.0)
+        self._fitting_y = True
+        try:
+            ax.set_ylim(lo - pad, hi + pad)
+        finally:
+            self._fitting_y = False
+
+    def _fit_view_to_data(self) -> None:
+        """The view every scan starts with: the curves and a small margin.
+
+        The limits used to be whatever matplotlib made of everything drawn,
+        the Tg window and the extrapolated baselines included: a window typed
+        as 350-700 over a curve that ends at 389 pushed the curve into the left
+        half of the plot, and the baselines stretched the Y axis to twice the
+        height of the signal.
+        """
+        spans = []
+        for ln in self._data_lines():
+            x = np.asarray(ln.get_xdata(), dtype=float)
+            x = x[np.isfinite(x)]
+            if x.size:
+                spans.append((float(x.min()), float(x.max())))
+        if not spans:
+            return                      # a message on empty axes: nothing to fit
+        lo = min(s[0] for s in spans)
+        hi = max(s[1] for s in spans)
+        pad = _VIEW_X_MARGIN * (hi - lo) if hi > lo else 1.0
+        self.plot.ax.set_xlim(lo - pad, hi + pad)
+        self._fit_y(self.plot.ax)
+        if self.ax2 is not None:
+            self._fit_y(self.ax2)
+
+    def _on_xlim_changed(self, _ax) -> None:
+        """The second Y axis (the derivative, or the signal behind the whole
+        run) rescales itself to the X range on screen, whoever changed it: a
+        drag, the toolbar's zoom or pan, Back, Home."""
+        if self.ax2 is not None and self._data_lines(self.ax2):
+            self._fit_y(self.ax2)
+
+    def _on_second_ylim_changed(self, _ax) -> None:
+        """The scale of the second Y axis is not the user's to set: it shows
+        whatever of its curve is in the X range on screen.
+
+        A box drawn with the toolbar's zoom is applied by matplotlib to every
+        axes under it, twins included: the Y range of the box, read on the
+        scale of the derivative, sent the derivative off the plot. Whatever
+        sets these limits, they are put back on the curve.
+        """
+        if self._fitting_y or self.ax2 is None:
+            return
+        self._fit_y(self.ax2)
+
+    def _current_view_key(self) -> Tuple[Any, ...]:
+        """What the limits of the main plot refer to. When any of it changes
+        the old limits mean nothing: 350-380 degrees C is off the plot in kelvin."""
+        return (self._record_id, self._scope_key, self.x_combo.currentText(),
+                self.y_combo.currentText(), self._temp_unit(),
+                self.invert_y_check.isChecked())
+
+    @staticmethod
+    def _dispose_selector(selector) -> None:
+        if selector is None:
+            return
+        try:
+            selector.set_active(False)
+            selector.disconnect_events()
+            for artist in selector.artists:
+                artist.remove()
+        except Exception:
+            pass
+
+    def _arm_selectors(self) -> None:
+        """(Re)create the drag selector of the main plot.
+
+        One at a time: the Tg-window pick while it is armed, the zoom
+        otherwise. Called at the end of every render, because `ax.clear()`
+        takes the selector's rectangle off the axes, and on the topmost axes,
+        the one that is under the pointer when a second Y axis is drawn.
+        """
+        self._dispose_selector(self._span_selector)
+        self._dispose_selector(self._zoom_selector)
+        self._span_selector = self._zoom_selector = None
+        if self.df is None:
+            return
+        from matplotlib.widgets import SpanSelector
+        from core.qt_theme import PALETTE, current_palette
+        palette = current_palette() or PALETTE
+        top = self.ax2 if self.ax2 is not None else self.plot.ax
+        if self._picking_window:
+            self._span_selector = SpanSelector(
+                top, self._on_window_span, "horizontal", useblit=False,
+                props={"alpha": 0.25, "facecolor": palette["accent"]},
+                interactive=False, minspan=0.0, button=1)
+        else:
+            self._zoom_selector = SpanSelector(
+                top, self._on_zoom_span, "horizontal", useblit=False,
+                props={"alpha": 0.15, "facecolor": palette["muted"]},
+                interactive=False, minspan=0.0, button=1)
+
+    def _on_zoom_span(self, lo: float, hi: float) -> None:
+        """A drag across the plot: show that region."""
+        if self._picking_window or self.plot.toolbar.mode:
+            return
+        if not (np.isfinite(lo) and np.isfinite(hi)):
+            return
+        lo, hi = float(min(lo, hi)), float(max(lo, hi))
+        to_px = self.plot.ax.transData.transform
+        if abs(to_px((hi, 0.0))[0] - to_px((lo, 0.0))[0]) < _ZOOM_MIN_DRAG_PX:
+            return                      # a click, or a twitch of the hand
+        self.zoom_to(lo, hi)
+
+    def zoom_to(self, lo: float, hi: float) -> bool:
+        """Show the X range lo..hi; every Y axis is fitted to what is in it.
+
+        The view left behind goes into the toolbar's history, so Back, Forward
+        and Home work as they do after a zoom made with the toolbar.
+        """
+        if self.df is None or not self._data_lines():
+            return False
+        if not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
+            return False
+        ax = self.plot.ax
+        toolbar = self.plot.toolbar
+        try:
+            if toolbar._nav_stack() is None:
+                toolbar.push_current()          # the view to come back to
+        except Exception:
+            pass
+        ax.set_xlim(lo, hi)
+        self._fit_y(ax)
+        if self.ax2 is not None:
+            self._fit_y(self.ax2)
+        try:
+            toolbar.push_current()
+        except Exception:
+            pass
+        self._place_info_box()
+        self.plot.canvas.draw_idle()
+        axis = ax.get_xlabel() or "X"
+        self._set_status(f"Showing {axis} from {lo:.4g} to {hi:.4g}. "
+                         "Double-click the plot to see everything.")
+        return True
+
+    def _window_in_view(self) -> Optional[Tuple[float, float]]:
+        """The Tg window, cut to the curve on screen; None when there is none."""
+        if self._x is None or not np.size(self._x):
+            return None
+        try:
+            xmin, xmax = self._get_window()
+        except Exception:
+            return None
+        finite = self._x[np.isfinite(self._x)]
+        if not finite.size:
+            return None
+        lo, hi = max(xmin, float(finite.min())), min(xmax, float(finite.max()))
+        return (lo, hi) if hi > lo else None
+
+    def zoom_to_window(self) -> None:
+        """Show the Tg window with some of the curve on each side of it."""
+        span = self._window_in_view()
+        if span is None:
+            self._set_status("The Tg window is not on this curve: nothing to zoom on.")
+            return
+        pad = 0.15 * (span[1] - span[0])
+        self.zoom_to(span[0] - pad, span[1] + pad)
+
+    def show_all(self) -> None:
+        """The whole curve again, as when the scan was opened."""
+        if self.df is None:
+            return
+        self.plot.reset_zoom_memory()
+        self._fit_view_to_data()
+        self._place_info_box()
+        self.plot.canvas.draw_idle()
+        self._set_status("Showing the whole curve.")
+
+    def _on_plot_press(self, event) -> None:
+        """Double-click on the main plot: back to the whole curve."""
+        if not getattr(event, "dblclick", False) or event.button != 1:
+            return
+        if self.plot.toolbar.mode or self._picking_window:
+            return
+        self.show_all()
+
+    def _place_info_box(self) -> None:
+        """Put the Tg box in the top corner of the view with the least curve
+        under it (the bottom corners hold the area and the segment stamps)."""
+        box = self._info_box
+        if box is None:
+            return
+        x0, x1 = self.plot.ax.get_xlim()
+        n_left = n_right = 0
+        for axes in (self.plot.ax, self.ax2):       # the signal, and the derivative when shown
+            if axes is None or x1 == x0:
+                continue
+            y0, y1 = axes.get_ylim()
+            if y1 == y0:
+                continue
+            for line in self._data_lines(axes):
+                fx = (np.asarray(line.get_xdata(), dtype=float) - x0) / (x1 - x0)
+                fy = (np.asarray(line.get_ydata(), dtype=float) - y0) / (y1 - y0)
+                if fx.shape != fy.shape:
+                    continue
+                under = (np.isfinite(fx) & np.isfinite(fy)
+                         & (fy >= 1.0 - _INFO_BOX_H) & (fy <= 1.0))
+                n_left += int(np.count_nonzero(under & (fx >= 0.0) & (fx <= _INFO_BOX_W)))
+                n_right += int(np.count_nonzero(under & (fx <= 1.0) & (fx >= 1.0 - _INFO_BOX_W)))
+        if n_right < n_left:
+            box.set_position((0.98, 0.98))
+            box.set_ha("right")
+        else:
+            box.set_position((0.02, 0.98))
+            box.set_ha("left")
+
+    def set_window(self, lo: float, hi: float) -> None:
+        """Set the Tg window as the user would by typing it."""
+        self.xmin_edit.setText(f"{lo:.1f}")
+        self.xmax_edit.setText(f"{hi:.1f}")
+        self._on_window_edited()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if event.key() == Qt.Key_Escape and self._picking_window:
+            self._stop_window_pick()
+            self._set_status("Window selection cancelled.")
+            return
+        super().keyPressEvent(event)
+
+    def _refresh_headline(self) -> None:
+        """The big line: Tg of the selected method, with its check glyph."""
+        label = getattr(self, "result_headline", None)
+        if label is None:
+            return
+        # The details under the headline start as the same "Tg: —": shown
+        # twice it reads as two results. Hidden while it says nothing more
+        # (a refusal or a result is other text, and shows).
+        details = getattr(self, "result_label", None)
+        if details is not None:
+            details.setVisible(details.text().strip() not in ("", "Tg: —"))
+        res = self._current_result() if self.df is not None else None
+        if res is None:
+            label.setText("Tg: —")
+            return
+        td, tp, tx = res.tg_values
+        method = self.method_group.checkedId()
+        name, value = (("double tangent", td), ("parallel tangent", tp),
+                       ("|dY| max", tx))[method if method in (0, 1, 2) else 1]
+        if not np.isfinite(value):
+            label.setText(f"Tg ({name}): not measured — see below")
+            return
+        agreement = self._methods_agreement(res)
+        disagree = agreement is not None and agreement["agree"] is False
+        checks = (bool(res.warnings) or bool(res.error) or res.degenerate
+                  or disagree)
+        glyph = "!" if checks else "✓"
+        word = "check below" if checks else "ok"
+        label.setText(f"Tg = {value:.1f} {res.unit}   ({name})   {glyph} {word}")
 
     # ------------------------------------------------------------------
     # Program tab — construction
@@ -1657,8 +2561,26 @@ class DtaWorkspace(QWidget):
         layout.addWidget(self.program_summary_label)
 
         self.program_warning_label = QLabel("")
+        self.program_warning_label.setObjectName("SectionNote")
+        _shrinkable(self.program_warning_label)
+        self.program_warning_label.setToolTip(
+            "What differs between the programmed method and the data. Read it "
+            "before quoting a heating or cooling rate.")
         self.program_warning_label.setWordWrap(True)
         self.program_warning_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        # One amber line that counts the findings, the sentences under it on
+        # demand: four paragraphs of findings used to push both tables below
+        # the fold. A .mth that does not match the data opens itself.
+        self.program_checks_btn = QPushButton("")
+        self.program_checks_btn.setObjectName("ChecksToggle")
+        self.program_checks_btn.setCheckable(True)
+        self.program_checks_btn.setFlat(True)
+        self.program_checks_btn.setToolTip("Show or hide what differs between the "
+                                           "programmed method and the data. Worth "
+                                           "reading before quoting a heating rate.")
+        self.program_checks_btn.setVisible(False)
+        self.program_checks_btn.toggled.connect(lambda _c: self._refresh_program_warnings())
+        layout.addWidget(self.program_checks_btn)
         layout.addWidget(self.program_warning_label)
 
         # --- programmed method -------------------------------------------
@@ -1723,11 +2645,13 @@ class DtaWorkspace(QWidget):
         self.program_table_note = QLabel(_PROGRAM_UNIT_NOTE)
         self.program_table_note.setObjectName("SectionNote")
         self.program_table_note.setWordWrap(True)
+        _shrinkable(self.program_table_note)
         seg_layout.addWidget(self.program_table_note)
+        self._mark_advanced(self.program_table_note)
         layout.addWidget(seg_box)
 
         # --- detection knobs -----------------------------------------------
-        detect_box = QGroupBox("Detection")
+        detect_box = QGroupBox("Segment detection")
         detect_layout = QVBoxLayout(detect_box)
         form = QFormLayout()
         self.seg_window_edit = QLineEdit()
@@ -1787,6 +2711,7 @@ class DtaWorkspace(QWidget):
         self.seg_params_note.setWordWrap(True)
         detect_layout.addWidget(self.seg_params_note)
         layout.addWidget(detect_box)
+        self._mark_advanced(detect_box)
 
         layout.addStretch(1)
         return tab
@@ -1830,41 +2755,67 @@ class DtaWorkspace(QWidget):
     def _build_calc_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        box = QGroupBox("Calculs")
+        hint = QLabel("Integrate a peak (area, e.g. an enthalpy on a DSC "
+                      "signal) or find the maximum / minimum of a signal "
+                      "between two X values of the selected scan.")
+        hint.setObjectName("StepHint")
+        hint.setWordWrap(True)
+        _shrinkable(hint)
+        layout.addWidget(hint)
+        box = QGroupBox("Peaks / area")
         form = QFormLayout(box)
 
-        self.calc_y_combo = QComboBox()
-        form.addRow("Y", self.calc_y_combo)
+        self.calc_y_combo = _PanelCombo()
+        self.calc_y_combo.setToolTip("The signal to integrate or search. A "
+                                     "signal other than the Tg one is drawn on a "
+                                     "second axis.")
+        form.addRow("Signal", self.calc_y_combo)
 
-        deriv_row = QHBoxLayout()
+        deriv_row = QWidget()
+        deriv_lay = QHBoxLayout(deriv_row)
+        deriv_lay.setContentsMargins(0, 0, 0, 0)
         self.calc_use_deriv_check = QCheckBox("Use derivative")
+        self.calc_use_deriv_check.setToolTip("Work on d(signal)/dX instead of "
+                                             "the signal itself.")
         self.calc_use_deriv_check.toggled.connect(self._calc_clear)
-        deriv_row.addWidget(self.calc_use_deriv_check)
-        deriv_row.addWidget(QLabel("d/dX:"))
-        self.calc_deriv_x_combo = QComboBox()
-        deriv_row.addWidget(self.calc_deriv_x_combo, 1)
+        deriv_lay.addWidget(self.calc_use_deriv_check)
+        deriv_lay.addWidget(QLabel("d/dX:"))
+        self.calc_deriv_x_combo = _PanelCombo()
+        self.calc_deriv_x_combo.setToolTip("The X column of the derivative.")
+        deriv_lay.addWidget(self.calc_deriv_x_combo, 1)
         form.addRow(deriv_row)
+        self._mark_advanced(deriv_row)
 
         range_row = QHBoxLayout()
-        range_row.addWidget(QLabel("Xmin"))
         self.calc_xmin_edit = QLineEdit()
-        range_row.addWidget(self.calc_xmin_edit)
-        range_row.addWidget(QLabel("Xmax"))
+        self.calc_xmin_edit.setToolTip("Start of the range, in X-axis units.")
         self.calc_xmax_edit = QLineEdit()
-        range_row.addWidget(self.calc_xmax_edit)
-        form.addRow(range_row)
+        self.calc_xmax_edit.setToolTip("End of the range, in X-axis units.")
+        range_row.addWidget(self.calc_xmin_edit, 1)
+        range_row.addWidget(QLabel("to"))
+        range_row.addWidget(self.calc_xmax_edit, 1)
+        form.addRow("From", range_row)
 
-        btn_row = QHBoxLayout()
+        btn_row = QGridLayout()
         integrate_btn = QPushButton("Integrate")
+        integrate_btn.setObjectName("Primary")
+        integrate_btn.setToolTip("Area between the signal and zero over the range "
+                                 "(trapezoid rule). No baseline is subtracted: on "
+                                 "a sloping signal, remove the baseline first.")
         integrate_btn.clicked.connect(self._calc_integrate)
-        max_btn = QPushButton("Find Max")
+        max_btn = QPushButton("Find max")
+        max_btn.setToolTip("Largest value of the signal in the range, and where.")
         max_btn.clicked.connect(self._calc_find_max)
-        min_btn = QPushButton("Find Min")
+        min_btn = QPushButton("Find min")
+        min_btn.setToolTip("Smallest value of the signal in the range, and where.")
         min_btn.clicked.connect(self._calc_find_min)
         clear_btn = QPushButton("Clear")
+        clear_btn.setToolTip("Remove the result and its marks from the plot.")
         clear_btn.clicked.connect(self._calc_clear)
-        for b in (integrate_btn, max_btn, min_btn, clear_btn):
-            btn_row.addWidget(b)
+        btn_row.addWidget(integrate_btn, 0, 0, 1, 2)
+        btn_row.addWidget(clear_btn, 0, 2)
+        btn_row.addWidget(max_btn, 1, 0)
+        btn_row.addWidget(min_btn, 1, 1)
         form.addRow(btn_row)
         # Named so the scope guardrail can reach them. Clear is deliberately
         # NOT among them: clearing a stale artifact must work in every scope.
@@ -1911,23 +2862,47 @@ class DtaWorkspace(QWidget):
         scroll.setWidget(inner)
         outer.addWidget(scroll)
 
-        # The banner is the FIRST widget and is never hidden, so the layout
-        # cannot jump as warnings come and go and so a warning cannot be below
-        # the fold. It is a label, not a dialog: this whole feature has no modal
-        # warning anywhere (MERGED_DECISIONS M0.1 — a dialog is the surface a
-        # user learns to dismiss without reading).
+        # The checks come FIRST in the tab, so a warning cannot be below the
+        # fold: one counted line that is always there when something is to be
+        # checked, and the full list under it on a click. (The list used to be
+        # shown whole; on a cyclic run it is 13 paragraphs and the three steps
+        # of the tab started below the bottom of the window.) Labels, not a
+        # dialog: this whole feature has no modal warning anywhere
+        # (MERGED_DECISIONS M0.1 — a dialog is the surface a user learns to
+        # dismiss without reading).
+        self.rate_checks_btn = QPushButton("")
+        self.rate_checks_btn.setObjectName("ChecksToggle")
+        self.rate_checks_btn.setCheckable(True)
+        self.rate_checks_btn.setFlat(True)
+        self.rate_checks_btn.setToolTip(
+            "Show or hide the checks on the whole series. Worth reading before "
+            "quoting a slope; the fit is always produced.")
+        self.rate_checks_btn.setVisible(False)
+        self.rate_checks_btn.toggled.connect(lambda _c: self._rate_show_warnings())
+        layout.addWidget(self.rate_checks_btn)
         self.rate_warn_banner = QLabel("")
         self.rate_warn_banner.setObjectName("WarningBannerOk")
         self.rate_warn_banner.setWordWrap(True)
+        _shrinkable(self.rate_warn_banner)
+        self.rate_warn_banner.setToolTip("Checks on the whole series: read them "
+                                         "before quoting a slope. The fit is always "
+                                         "produced.")
         layout.addWidget(self.rate_warn_banner)
 
-        rows_box = QGroupBox("Series rows")
+        intro = QLabel("<b>1</b> Add one row per heating rate. <b>2</b> Compute "
+                       "all values. <b>3</b> Pick a model: the fit and its "
+                       "checks appear on the plot.")
+        intro.setObjectName("StepHint")
+        intro.setWordWrap(True)
+        _shrinkable(intro)
+        layout.addWidget(intro)
+
+        rows_box = QGroupBox("1 · Rows (one per heating rate)")
         rows_layout = QVBoxLayout(rows_box)
         self.rate_table = self._make_rate_table()
         rows_layout.addWidget(self.rate_table, 1)
 
-        add_row = QHBoxLayout()
-        self.rate_add_seg_btn = QPushButton("Add segments from current file")
+        self.rate_add_seg_btn = QPushButton("Add heating scans of this file")
         self.rate_add_seg_btn.setToolTip(
             "One row per HEATING ramp of the record on screen, each with its "
             "measured and programmed rate already filled in. Cooling ramps are "
@@ -1940,31 +2915,38 @@ class DtaWorkspace(QWidget):
             "is read from its own programmed method and its own data — nothing "
             "to type.")
         self.rate_add_files_btn.clicked.connect(self._on_rate_add_files)
-        add_row.addWidget(self.rate_add_seg_btn)
-        add_row.addWidget(self.rate_add_files_btn)
-        rows_layout.addLayout(add_row)
+        rows_layout.addWidget(self.rate_add_seg_btn)
 
         lib_row = QHBoxLayout()
         self.rate_library_combo = CheckComboBox("imported")
-        self.rate_add_lib_btn = QPushButton("Add checked")
+        self.rate_library_combo.setToolTip("Tick records imported in the Library, "
+                                           "then press Add ticked.")
+        self.rate_add_lib_btn = QPushButton("Add ticked")
+        self.rate_add_lib_btn.setToolTip("One row per ticked record; each rate is "
+                                         "read from the record's own method.")
         self.rate_add_lib_btn.clicked.connect(self._on_rate_add_library)
         lib_row.addWidget(self.rate_library_combo, 1)
         lib_row.addWidget(self.rate_add_lib_btn)
         rows_layout.addLayout(lib_row)
 
-        edit_row = QHBoxLayout()
         self.rate_add_blank_btn = QPushButton("Add blank row")
         self.rate_add_blank_btn.setToolTip(
             "An empty row to type a rate and a value into — a literature "
             "value, or a specimen measured on another instrument.")
         self.rate_add_blank_btn.clicked.connect(self._on_rate_add_blank)
         self.rate_remove_btn = QPushButton("Remove selected")
+        self.rate_remove_btn.setToolTip("Remove the highlighted rows (Delete key "
+                                        "works too; right-click for more).")
         self.rate_remove_btn.clicked.connect(self._rate_remove_selected)
         self.rate_clear_btn = QPushButton("Clear all")
+        self.rate_clear_btn.setToolTip("Remove every row.")
         self.rate_clear_btn.clicked.connect(self._rate_clear)
-        for btn in (self.rate_add_blank_btn, self.rate_remove_btn, self.rate_clear_btn):
-            edit_row.addWidget(btn)
-        rows_layout.addLayout(edit_row)
+        edit_grid = QGridLayout()
+        edit_grid.addWidget(self.rate_add_files_btn, 0, 0)
+        edit_grid.addWidget(self.rate_add_blank_btn, 0, 1)
+        edit_grid.addWidget(self.rate_remove_btn, 1, 0)
+        edit_grid.addWidget(self.rate_clear_btn, 1, 1)
+        rows_layout.addLayout(edit_grid)
 
         self.rate_rows_note = QLabel("")
         self.rate_rows_note.setObjectName("SectionNote")
@@ -1972,15 +2954,19 @@ class DtaWorkspace(QWidget):
         rows_layout.addWidget(self.rate_rows_note)
         layout.addWidget(rows_box, 1)
 
-        quantity_box = QGroupBox("Quantity")
+        quantity_box = QGroupBox("2 · Measure")
         quantity_form = QFormLayout(quantity_box)
-        self.rate_quantity_combo = QComboBox()
+        self.rate_quantity_combo = _PanelCombo()
+        self.rate_quantity_combo.setToolTip("What is measured on every row: a Tg "
+                                            "(three constructions) or a peak "
+                                            "temperature Tp (crystallisation, "
+                                            "melting).")
         for label, kind, method in RATE_QUANTITY_CHOICES:
             self.rate_quantity_combo.addItem(label, (kind, method))
         self.rate_quantity_combo.currentIndexChanged.connect(self._on_rate_quantity_changed)
         quantity_form.addRow("Quantity", self.rate_quantity_combo)
 
-        self.rate_tp_signal_combo = QComboBox()
+        self.rate_tp_signal_combo = _PanelCombo()
         self.rate_tp_signal_combo.setToolTip(
             "The signal a peak temperature is read off. Ignored for Tg, which "
             "uses the Y column of the Tg tab so a rate-series value and a Tg "
@@ -1990,6 +2976,8 @@ class DtaWorkspace(QWidget):
         tp_row = QHBoxLayout()
         self.rate_tp_min_edit = QLineEdit("350")
         self.rate_tp_max_edit = QLineEdit("700")
+        self.rate_tp_min_edit.setToolTip("Low end of the range the peak is searched in, °C.")
+        self.rate_tp_max_edit.setToolTip("High end of the peak search range, °C.")
         tp_row.addWidget(self.rate_tp_min_edit)
         tp_row.addWidget(QLabel("→"))
         tp_row.addWidget(self.rate_tp_max_edit)
@@ -2027,11 +3015,14 @@ class DtaWorkspace(QWidget):
         quantity_form.addRow(compute_row)
         layout.addWidget(quantity_box)
 
-        fit_box = QGroupBox("Fit")
+        fit_box = QGroupBox("3 · Fit")
         fit_layout = QVBoxLayout(fit_box)
         model_row = QHBoxLayout()
         model_row.addWidget(QLabel("Model"))
-        self.rate_model_combo = QComboBox()
+        self.rate_model_combo = _PanelCombo()
+        self.rate_model_combo.setToolTip("Kinetic model fitted to the rows. Models "
+                                         "that do not suit the measured quantity are "
+                                         "greyed out.")
         # Built FROM the registry, in registry order, label and key together.
         # A hand-written list here would be a second opinion about which models
         # exist, and `needs` gating below is a second opinion about which suit
@@ -2043,7 +3034,9 @@ class DtaWorkspace(QWidget):
         model_row.addWidget(self.rate_model_combo, 1)
         fit_layout.addLayout(model_row)
 
-        opts_row = QHBoxLayout()
+        opts_widget = QWidget()
+        opts_grid = QGridLayout(opts_widget)
+        opts_grid.setContentsMargins(0, 0, 0, 0)
         self.rate_show_labels_check = QCheckBox("Point labels")
         self.rate_show_labels_check.setChecked(True)
         self.rate_show_labels_check.setToolTip(
@@ -2057,9 +3050,9 @@ class DtaWorkspace(QWidget):
             "the FIGURE only — they stay in the table and in the export, and the "
             "banner then says the figure is not showing everything.")
         self.rate_show_excluded_check.toggled.connect(self._on_rate_view_changed)
-        opts_row.addWidget(self.rate_show_labels_check)
-        opts_row.addWidget(self.rate_show_excluded_check)
-        opts_row.addWidget(QLabel("q ref"))
+        opts_grid.addWidget(self.rate_show_labels_check, 0, 0, 1, 2)
+        opts_grid.addWidget(self.rate_show_excluded_check, 0, 2, 1, 2)
+        opts_grid.addWidget(QLabel("q ref"), 1, 0)
         self.rate_qref_edit = QLineEdit(f"{DEFAULT_Q_REF:g}")
         self.rate_qref_edit.setToolTip(
             "The rate the fit is asked to back-predict the quantity at, in "
@@ -2067,10 +3060,17 @@ class DtaWorkspace(QWidget):
             "reported beside them.")
         self.rate_qref_edit.setMaximumWidth(60)
         self.rate_qref_edit.editingFinished.connect(self._on_rate_view_changed)
-        opts_row.addWidget(self.rate_qref_edit)
-        fit_layout.addLayout(opts_row)
+        opts_grid.addWidget(self.rate_qref_edit, 1, 1)
+        opts_grid.addWidget(QLabel("°C/min"), 1, 2)
+        opts_grid.setColumnStretch(3, 1)
+        fit_layout.addWidget(opts_widget)
+        self._mark_advanced(opts_widget)
 
         self.rate_fit_label = QLabel("")
+        self.rate_fit_label.setObjectName("ResultDetails")
+        _shrinkable(self.rate_fit_label)
+        self.rate_fit_label.setToolTip("Fitted parameters with their uncertainties. "
+                                       "Select the text to copy it.")
         self.rate_fit_label.setWordWrap(True)
         self.rate_fit_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         fit_layout.addWidget(self.rate_fit_label)
@@ -2079,7 +3079,7 @@ class DtaWorkspace(QWidget):
         # Export / reload. Every button here is a thin dialog wrapper over a
         # method that takes a path, so a test never has to monkeypatch
         # QFileDialog to exercise the writing itself.
-        io_box = QGroupBox("Export / reload series")
+        io_box = QGroupBox("Save / reload the series")
         io_layout = QVBoxLayout(io_box)
         self.rate_export_rows_btn = QPushButton("Export rows CSV…")
         self.rate_export_rows_btn.setObjectName("Primary")
@@ -2164,19 +3164,23 @@ class DtaWorkspace(QWidget):
         tab = QWidget()
         layout = QVBoxLayout(tab)
 
-        export_box = QGroupBox("Export current")
+        export_box = QGroupBox("This scan")
         export_layout = QVBoxLayout(export_box)
         export_csv_btn = QPushButton("Export result CSV…")
+        export_csv_btn.setToolTip("The Tg of the selected scan (all three methods, "
+                                  "the window, the baselines and every check) as "
+                                  "one CSV row.")
         export_csv_btn.setObjectName("Primary")
         export_csv_btn.clicked.connect(self._export_current_csv)
         self.export_csv_btn = export_csv_btn
         save_png_btn = QPushButton("Save figure PNG…")
+        save_png_btn.setToolTip("The plot as shown, as a PNG image.")
         save_png_btn.clicked.connect(self._save_figure_png)
         export_layout.addWidget(export_csv_btn)
         export_layout.addWidget(save_png_btn)
         layout.addWidget(export_box)
 
-        seg_box = QGroupBox("Export every segment of this file")
+        seg_box = QGroupBox("Every scan of this file")
         seg_layout = QVBoxLayout(seg_box)
         self.skip_holds_check = QCheckBox("Skip hold segments")
         self.skip_holds_check.setChecked(True)
@@ -2190,6 +3194,8 @@ class DtaWorkspace(QWidget):
         self.skip_holds_check.toggled.connect(lambda _c: self._refresh_batch_notes())
         seg_layout.addWidget(self.skip_holds_check)
         export_segments_btn = QPushButton("Export all segments…")
+        export_segments_btn.setToolTip("One CSV row per segment, each measured on "
+                                       "its own with the current window and method.")
         export_segments_btn.clicked.connect(self._export_all_segments_csv)
         self.export_segments_btn = export_segments_btn
         seg_layout.addWidget(export_segments_btn)
@@ -2199,9 +3205,9 @@ class DtaWorkspace(QWidget):
         seg_layout.addWidget(self.export_segments_note)
         layout.addWidget(seg_box)
 
-        batch_box = QGroupBox("Batch over files")
+        batch_box = QGroupBox("Many files (batch)")
         batch_layout = QVBoxLayout(batch_box)
-        note = QLabel("Batch uses CURRENT settings (window, manual ranges, smoothing).")
+        note = QLabel("Every file is measured with the current settings: window, method, your own baselines (if ticked), smoothing.")
         note.setObjectName("SectionNote")
         note.setWordWrap(True)
         batch_layout.addWidget(note)
@@ -2213,6 +3219,12 @@ class DtaWorkspace(QWidget):
         self.batch_scope_buttons: Dict[str, QRadioButton] = {}
         for key in (BATCH_SCOPE_FILE, BATCH_SCOPE_EVERY, BATCH_SCOPE_MATCHING):
             btn = QRadioButton(BATCH_SCOPE_LABELS[key])
+            btn.setToolTip({BATCH_SCOPE_FILE: "One Tg per file: for single-ramp exports.",
+                            BATCH_SCOPE_EVERY: "One row per segment of every file: "
+                                               "for cyclic programs.",
+                            BATCH_SCOPE_MATCHING: "Only the segments that match the "
+                                                  "scan selected now (same kind: heat, "
+                                                  "cool or hold, and a similar measured rate) in every file."}[key])
             self.batch_scope_group.addButton(btn)
             self.batch_scope_buttons[key] = btn
             batch_layout.addWidget(btn)
@@ -2224,7 +3236,9 @@ class DtaWorkspace(QWidget):
         self.batch_scope_note.setWordWrap(True)
         batch_layout.addWidget(self.batch_scope_note)
 
-        snap_row = QHBoxLayout()
+        snap_widget = QWidget()
+        snap_row = QHBoxLayout(snap_widget)
+        snap_row.setContentsMargins(0, 0, 0, 0)
         self.batch_snapshot_group = QButtonGroup(self)
         self.batch_snapshot_no = QRadioButton("No snapshots")
         self.batch_snapshot_png = QRadioButton("PNG snapshots")
@@ -2233,9 +3247,14 @@ class DtaWorkspace(QWidget):
         self.batch_snapshot_group.addButton(self.batch_snapshot_png, 1)
         snap_row.addWidget(self.batch_snapshot_no)
         snap_row.addWidget(self.batch_snapshot_png)
-        batch_layout.addLayout(snap_row)
+        self.batch_snapshot_no.setToolTip("Write the CSV only.")
+        self.batch_snapshot_png.setToolTip("Also save one PNG per file next to the CSV.")
+        batch_layout.addWidget(snap_widget)
+        self._mark_advanced(snap_widget)
 
         run_btn = QPushButton("Run batch…")
+        run_btn.setToolTip("Pick the files, then where to write the CSV. Every "
+                           "file is measured with the current settings.")
         run_btn.setObjectName("Primary")
         run_btn.clicked.connect(self._batch_run)
         batch_layout.addWidget(run_btn)
@@ -2288,8 +3307,14 @@ class DtaWorkspace(QWidget):
             self.load_file(self.path)
 
     def load_file(self, path: Path) -> None:
-        self.path = Path(path)
-        self.header, self.colnames, self.df = parse_ta_sdt_txt(self.path)
+        # Parsed into locals first: a file that cannot be read raises here and
+        # leaves the record on screen, its name included, exactly as it was
+        # (the name used to be replaced first, and exports then carried the
+        # name of a file whose data was never loaded).
+        path = Path(path)
+        header, colnames, df = parse_ta_sdt_txt(path)
+        self.path = path
+        self.header, self.colnames, self.df = header, colnames, df
         self._apply_dataframe(
             self.df,
             meta={"raw_header": self.header,
@@ -2360,6 +3385,7 @@ class DtaWorkspace(QWidget):
         self.dy_combo.blockSignals(False)
 
         xdef, ydef = self._suggest_default_columns(meta)
+        self._default_x_col = xdef      # what Easy mode compares the X axis with
         self.x_combo.setCurrentText(xdef)
         self.y_combo.setCurrentText(ydef)
         self.calc_y_combo.setCurrentText(ydef)
@@ -2392,6 +3418,14 @@ class DtaWorkspace(QWidget):
         self._rate_refresh_notes()
         self._clear_results()
         self._refresh_plot()
+        # The derivative source was reset above with signals blocked, and an
+        # armed window selection belonged to the previous record.
+        self._refresh_easy_notes()
+        self._stop_window_pick()
+        # Say what was read (the status otherwise stays on "Cleared results.",
+        # which is what the reset above did, not what the user asked for).
+        self._set_status(f"Loaded {suffix}: {len(self.df)} points, "
+                         f"{len(self.colnames)} columns.")
 
     def set_records(self, records: List[Dict[str, Any]]) -> None:
         """Refresh the "Imported" dropdown from the library's current DTA-kind
@@ -2822,6 +3856,7 @@ class DtaWorkspace(QWidget):
         key = self._resolved_scope_key(data)
         if key == self._scope_key:
             return          # re-selecting the same scope is not a change
+        self._cancel_window_pick()
         self._scope_key = key
         if self._record_id:
             self._scope_memory[self._record_id] = self._scope_key
@@ -2858,6 +3893,8 @@ class DtaWorkspace(QWidget):
         # still force the clock where the maths requires it, but it will not
         # quietly hand the axis back afterwards.
         self._x_forced_time = False
+        self._cancel_window_pick()      # the axis under an armed drag changed
+        self._refresh_easy_notes()
         self._update_scope_guardrails()
         self._apply_default_window()
         self._refresh_plot()
@@ -2982,10 +4019,16 @@ class DtaWorkspace(QWidget):
         scope = self._scope()
         live = self.df is not None and scope.computable
         reason = "" if live else self._scope_block_reason(scope)
-        for btn in (self.compute_btn, self.integrate_btn, self.calc_max_btn,
-                    self.calc_min_btn, self.export_csv_btn):
+        actions = (self.compute_btn, self.integrate_btn, self.calc_max_btn,
+                   self.calc_min_btn, self.export_csv_btn)
+        tips = getattr(self, "_action_tips", None)
+        if tips is None:        # what each button does, as set when it was built
+            tips = self._action_tips = [btn.toolTip() for btn in actions]
+        for btn, tip in zip(actions, tips):
             btn.setEnabled(live)
-            btn.setToolTip(reason)
+            # the reason while it is off; what it does while it is on (this
+            # used to write "" and erase the explanation of a live button)
+            btn.setToolTip(reason or tip)
         self._apply_x_axis_rule(scope)
         self.scope_note_label.setText(self._scope_note_text(scope))
         # Deliberately NOT in the loop above. "Export all segments" measures
@@ -3028,7 +4071,7 @@ class DtaWorkspace(QWidget):
                             "segment is shaded.")
             else:
                 bits.append("Each segment is drawn as its own curve.")
-            bits.append("Tg, Calculs and the result CSV need a single segment: "
+            bits.append("Tg, Peaks / area and the result CSV need a single segment: "
                         "select one above.")
             return " ".join(bits)
 
@@ -3463,16 +4506,42 @@ class DtaWorkspace(QWidget):
         """Put `program_warning_lines()` on screen, visibly, or say all is well."""
         lines = self.program_warning_lines()
         label = self.program_warning_label
+        # Amber, not red: each line is a measured fact worth checking before
+        # a rate is quoted (a cooling ramp that coasted, a step absorbed in a
+        # ramp), not an impossible result. The tone lives in the theme
+        # (`QLabel#CheckNote`), so it follows the light/dark switch.
         if lines:
             label.setText("\n\n".join("⚠ " + line for line in lines))
-            label.setStyleSheet(f"color: {_WARN_FG}; font-weight: 600;")
+            name = "CheckNote"
         elif self.df is None:
             label.setText("")
-            label.setStyleSheet("")
+            name = "SectionNote"
         else:
-            label.setText("No discrepancy between the programmed method and "
+            label.setText("✓ No discrepancy between the programmed method and "
                           "the data.")
-            label.setStyleSheet("")
+            name = "SectionNote"
+        if label.objectName() != name:
+            label.setObjectName(name)
+            label.style().unpolish(label)
+            label.style().polish(label)
+            # The padding and border of the new name are only re-read on a
+            # StyleChange event; without it the text sits under the border.
+            QApplication.sendEvent(label, QEvent(QEvent.Type.StyleChange))
+        btn = self.program_checks_btn
+        if lines:
+            if any("DOES NOT MATCH" in ln for ln in lines) and not btn.isChecked():
+                btn.blockSignals(True)
+                btn.setChecked(True)
+                btn.blockSignals(False)
+            n = len(lines)
+            noun = "point" if n == 1 else "points"
+            action = "hide" if btn.isChecked() else "show"
+            btn.setText(f"⚠ {n} {noun} to check  ({action})")
+            btn.setVisible(True)
+            label.setVisible(btn.isChecked())
+        else:
+            btn.setVisible(False)
+            label.setVisible(bool(label.text()))
 
     def program_warning_lines(self) -> List[str]:
         """Everything the Program tab has to report, worst first, in English.
@@ -3838,6 +4907,8 @@ class DtaWorkspace(QWidget):
         boundaries is not a measurement on the new ones: the curve, the window
         and the baselines have all moved underneath it.
         """
+        self._cancel_window_pick()
+        self._refresh_easy_notes()      # says when the settings are not the defaults
         self._refresh_detection_fields()
         if self.df is None:
             self._refresh_program_tab()
@@ -3982,6 +5053,7 @@ class DtaWorkspace(QWidget):
         new_unit = self._temp_unit()
         if new_unit == self._prev_temp_unit:
             return
+        self._cancel_window_pick()      # a drag armed in °C must not be read in K
         old_unit = self._prev_temp_unit
         self._prev_temp_unit = new_unit
         self._convert_range_fields(old_unit, new_unit)
@@ -4244,9 +5316,7 @@ class DtaWorkspace(QWidget):
         if res.degenerate:
             lines.append(degenerate_result_line(res.spread, unit))
         else:
-            from dta.dta_science import tg_agreement
-            agreement = tg_agreement({"Double": td, "Parallel": tp,
-                                      "|dY| max": tx}, threshold=5.0)
+            agreement = self._methods_agreement(res)
             if agreement["agree"] is True:
                 lines.append(f"✓ Methods agree (spread {agreement['spread']:.2f} {unit})")
             elif agreement["agree"] is False:
@@ -4260,6 +5330,19 @@ class DtaWorkspace(QWidget):
         if res.error:
             lines.append("⚠ " + res.error)
         return lines
+
+    @staticmethod
+    def _methods_agreement(res: DtaSegmentResult) -> Optional[Dict[str, Any]]:
+        """`tg_agreement` of the three methods of `res`; None for a degenerate
+        result, where the question is not asked (see `_result_lines`). One
+        place, so the result text and the headline cannot disagree about
+        whether the methods agree."""
+        if res.degenerate:
+            return None
+        from dta.dta_science import tg_agreement
+        td, tp, tx = res.tg_values
+        return tg_agreement({"Double": td, "Parallel": tp, "|dY| max": tx},
+                            threshold=5.0)
 
     def _compute(self) -> None:
         if self._refuse_uncomputable_scope(self.result_label):
@@ -4288,6 +5371,12 @@ class DtaWorkspace(QWidget):
             "\n".join(self._result_lines(res,
                                          attribution=self._scope_attribution())))
         self._refresh_plot()
+        if any(np.isfinite(v) for v in res.tg_values):
+            self._set_status("Tg computed: the three methods, the baselines used "
+                             "and the checks are listed under the headline.")
+        else:
+            self._set_status("Tg could not be measured in this window: the "
+                             "reasons are listed under the headline.")
 
     # ------------------------------------------------------------------
     # Per-segment results, and the three legacy aliases onto them
@@ -4511,9 +5600,17 @@ class DtaWorkspace(QWidget):
         """
         if self.df is None:
             return
+        self._sync_window_unit()
         scope = self._scope()
-        self.plot.preserve_zoom((self._record_id, self._scope_key))
+        key = self._current_view_key()
+        if key != self._view_key:
+            # Another scan, column or unit: the limits kept from the last view
+            # mean nothing here, and neither does the toolbar's Back / Home.
+            self.plot.reset_zoom_memory()
+            self._view_key = key
+        self.plot.preserve_zoom(key)
         self._teardown_ax2()
+        self._info_box = None
         ax = self.plot.ax
         ax.clear()
         try:
@@ -4530,9 +5627,27 @@ class DtaWorkspace(QWidget):
             self._draw_scope_message(str(exc))
         except Exception as exc:                       # pragma: no cover - defensive
             self._draw_scope_message(f"Could not draw this record: {exc}")
+        self._fit_view_to_data()
         self.plot.figure.tight_layout()
+        # connected before the zoom is put back: the second axis follows it
+        ax.callbacks.connect("xlim_changed", self._on_xlim_changed)
+        if self.ax2 is not None and self._data_lines(self.ax2):
+            self.ax2.callbacks.connect("ylim_changed", self._on_second_ylim_changed)
         self.plot.restore_zoom(ax)
+        self._place_info_box()
+        self._arm_selectors()
         self.plot.canvas.draw_idle()
+
+    def _sync_window_unit(self) -> None:
+        """The unit printed after the Tg window follows the X axis."""
+        label = getattr(self, "window_unit_label", None)
+        if label is not None:
+            x_col = self.x_combo.currentText()
+            try:
+                unit = "min" if _looks_like_time(x_col) else self._result_unit_label(x_col)
+            except Exception:
+                unit = ""
+            label.setText(unit or "")
 
     def _draw_scope_message(self, message: str) -> None:
         """Put a plain-language reason on empty axes instead of nothing."""
@@ -4564,7 +5679,7 @@ class DtaWorkspace(QWidget):
         self._update_temp_switch_enabled(x_col)
 
         ax = self.plot.ax
-        ax.plot(x, y, linewidth=2.0)
+        ax.plot(x, y, linewidth=2.0, gid=_DATA_GID)
         ax.set_xlabel(self._display_x_label(x_col))
         ax.set_ylabel(y_col + (" (inv)" if self.invert_y_check.isChecked() else ""))
         sample = self.header.get("Sample", self.path.stem if self.path else "")
@@ -4586,8 +5701,11 @@ class DtaWorkspace(QWidget):
                     if self._smooth_derivative_enabled():
                         dy = moving_average_10(dy)
                     self.ax2 = ax.twinx()
-                    self.ax2.plot(x[w], dy, linewidth=1.2, alpha=0.85)
-                    self.ax2.set_ylabel(f"dY/d{x_col}")
+                    # grey, and its axis label with it: drawn in the colour of
+                    # the signal, the two curves could not be told apart
+                    self.ax2.plot(x[w], dy, linewidth=1.2, alpha=0.85, gid=_DATA_GID,
+                                  color=_DERIVATIVE_COLOR)
+                    self.ax2.set_ylabel(f"dY/d{x_col}", color=_DERIVATIVE_COLOR)
                     self.ax2.grid(False)
             except Exception:
                 pass
@@ -4657,9 +5775,10 @@ class DtaWorkspace(QWidget):
             ax.axvspan(float(seg.t_start), float(seg.t_end), alpha=alpha, zorder=0)
             ax.text(0.5 * (float(seg.t_start) + float(seg.t_end)), 0.99,
                     f"#{seg.index}", transform=ax.get_xaxis_transform(),
-                    ha="center", va="top", fontsize=7, alpha=0.8)
+                    ha="center", va="top", fontsize=7, alpha=0.8,
+                    clip_on=True)   # not beside the axes once zoomed past it
 
-        ax.plot(t, T, linewidth=1.6)
+        ax.plot(t, T, linewidth=1.6, gid=_DATA_GID)
         ax.set_xlabel("Time (min)")
         ax.set_ylabel(f"Temperature ({unit})")
         ax.grid(True, alpha=0.25)
@@ -4677,13 +5796,14 @@ class DtaWorkspace(QWidget):
                     if self.invert_y_check.isChecked():
                         signal = -signal
                     self.ax2 = ax.twinx()
-                    self.ax2.plot(t, signal, linewidth=0.9, alpha=0.45)
+                    self.ax2.plot(t, signal, linewidth=0.9, alpha=0.45, gid=_DATA_GID)
                     self.ax2.set_ylabel(y_col)
                     self.ax2.grid(False)
             except Exception:
                 self._teardown_ax2()
 
-        ax.text(0.01, 0.98, scope.label, transform=ax.transAxes, va="top",
+        # 0.93, not 0.98: the "#1 #2 ..." segment labels own the top band.
+        ax.text(0.01, 0.93, scope.label, transform=ax.transAxes, va="top",
                 ha="left", fontsize=8,
                 bbox=dict(boxstyle="round,pad=0.3", alpha=0.12))
 
@@ -4730,7 +5850,7 @@ class DtaWorkspace(QWidget):
                 label += f" {rate:+.1f}"
             if seg.cycle_index:
                 label += f" (cyc {seg.cycle_index})"
-            ax.plot(prepared.x, prepared.y, linewidth=1.4, label=label)
+            ax.plot(prepared.x, prepared.y, linewidth=1.4, label=label, gid=_DATA_GID)
             drawn += 1
 
         ax.set_xlabel(self._display_x_label(x_col))
@@ -4823,7 +5943,7 @@ class DtaWorkspace(QWidget):
         elif method == "deriv" and np.isfinite(tx):
             draw_tg_marker(tx)
 
-        ax.text(
+        self._info_box = ax.text(
             0.02, 0.98, "\n".join(info_lines), transform=ax.transAxes,
             va="top", ha="left", fontsize=10, bbox=dict(boxstyle="round,pad=0.35", alpha=0.15),
         )
@@ -4836,7 +5956,7 @@ class DtaWorkspace(QWidget):
         a = _to_float(self.calc_xmin_edit.text())
         b = _to_float(self.calc_xmax_edit.text())
         if a is None or b is None:
-            raise ValueError("Provide numeric Xmin / Xmax for Calculs.")
+            raise ValueError("Type a numeric From / To range first.")
         return (min(a, b), max(a, b))
 
     def _get_calc_y(self) -> Tuple[np.ndarray, np.ndarray, str]:
@@ -4844,7 +5964,7 @@ class DtaWorkspace(QWidget):
             raise ValueError("No data loaded.")
         y_col = self.calc_y_combo.currentText() or self.y_combo.currentText()
         if not y_col:
-            raise ValueError("Select a Y for Calculs.")
+            raise ValueError("Pick a signal first.")
         use_deriv = self.calc_use_deriv_check.isChecked()
         x_col = self.calc_deriv_x_combo.currentText() if use_deriv else self.x_combo.currentText()
         x_col = x_col or self.x_combo.currentText()
@@ -4936,13 +6056,13 @@ class DtaWorkspace(QWidget):
         if is_alt:
             self.ax2.spines["right"].set_color("red")
             self.ax2.tick_params(axis="y", colors="red")
-        self.ax2.set_ylabel("Calculs" if is_alt else "Derivative")
+        self.ax2.set_ylabel(self.calc_y_combo.currentText() if is_alt else "Derivative")
         return self.ax2
 
     def _calc_clear(self) -> None:
         self._refresh_plot()
         self.calc_result_label.setText("")
-        self._set_status("Calculs cleared.")
+        self._set_status("Peaks / area cleared.")
 
     def _calc_integrate(self) -> None:
         # Cleared FIRST, always. The label is the only place this tab's number
@@ -4961,7 +6081,7 @@ class DtaWorkspace(QWidget):
             if int(w.sum()) < 2:
                 self.calc_result_label.setText(self._with_attribution(
                     self._calc_range_note(x, xmin, xmax, int(w.sum()))))
-                self._set_status("Calculs: the range holds too few points.")
+                self._set_status("Peaks / area: the range holds too few points.")
                 return
             area = float(trapezoid(y[w], x[w]))
             unit = self._calc_x_unit()
@@ -4974,6 +6094,8 @@ class DtaWorkspace(QWidget):
             ax.fill_between(x[w], y[w], 0.0, alpha=0.12)
             self.plot.ax.text(0.01, 0.01, f"Intg = {area:.6g}", transform=self.plot.ax.transAxes, va="bottom", ha="left")
             self.plot.canvas.draw_idle()
+            self._set_status(f"Area computed {span}: the value is under the buttons "
+                             "and on the plot.")
         except Exception as exc:
             QMessageBox.critical(self, "Integrate failed", str(exc))
 
@@ -4988,7 +6110,7 @@ class DtaWorkspace(QWidget):
             if int(w.sum()) < 2:
                 self.calc_result_label.setText(self._with_attribution(
                     self._calc_range_note(x, xmin, xmax, int(w.sum()))))
-                self._set_status("Calculs: the range holds too few points.")
+                self._set_status("Peaks / area: the range holds too few points.")
                 return
             xw, yw = x[w], y[w]
             j = int(np.nanargmax(yw)) if mode == "max" else int(np.nanargmin(yw))
@@ -5005,6 +6127,7 @@ class DtaWorkspace(QWidget):
             ax.axvline(xv, linestyle="--", linewidth=1.5)
             self.plot.ax.text(0.01, 0.01, f"{label} = {yv:.6g} @ x={xv:.6g}", transform=self.plot.ax.transAxes, va="bottom", ha="left")
             self.plot.canvas.draw_idle()
+            self._set_status(f"{label}imum found at {xv:.6g}{suffix}: marked on the plot.")
         except Exception as exc:
             QMessageBox.critical(self, f"Find {mode.title()} failed", str(exc))
 
@@ -5885,6 +7008,7 @@ class DtaWorkspace(QWidget):
         """
         if not hasattr(self, "plot_stack"):
             return
+        self._cancel_window_pick()
         on_rate = self.tabs.widget(int(index)) is getattr(self, "_rate_tab", None)
         self.plot_stack.setCurrentIndex(PLOT_PAGE_RATE if on_rate else PLOT_PAGE_MAIN)
         if not on_rate:
@@ -6657,8 +7781,10 @@ class DtaWorkspace(QWidget):
                            ("Remove", "remove")):
             act = menu.addAction(label)
             act.setData(key)
+        menu.addSeparator()
+        self._add_copy_actions(menu, self.rate_table)
         chosen = menu.exec(self.rate_table.viewport().mapToGlobal(pos))
-        if chosen is None:
+        if chosen is None or not chosen.data():
             return
         self.rate_apply_row_action(uids, str(chosen.data() or ""))
 
@@ -7016,11 +8142,11 @@ class DtaWorkspace(QWidget):
     def _rate_update_warnings(self) -> None:
         """Render the warnings into the banner. Gates nothing.
 
-        The banner is the first widget in the tab and is never hidden, so the
-        layout cannot jump and a warning can never be below the fold. The
-        objectName carries the severity to the stylesheet; Qt does not
-        re-evaluate a stylesheet when an objectName changes, hence the
-        unpolish/polish pair.
+        The checks are the first thing in the tab, so a warning can never be
+        below the fold: `_rate_show_warnings` puts one counted line there and
+        the banner (the full list) under it on a click. The objectName carries
+        the severity to the stylesheet; Qt does not re-evaluate a stylesheet
+        when an objectName changes, hence the unpolish/polish pair.
 
         An INFO-only list is shown in the quiet tone, not the amber one. Its
         lines still appear, each behind its own "ℹ" — but "this file holds four
@@ -7048,6 +8174,38 @@ class DtaWorkspace(QWidget):
         if style is not None:
             style.unpolish(banner)
             style.polish(banner)
+            # the padding and border of the new name are only re-read on this
+            QApplication.sendEvent(banner, QEvent(QEvent.Type.StyleChange))
+        self._rate_show_warnings()
+
+    def _rate_show_warnings(self) -> None:
+        """One counted line when something is to be checked; the list on demand.
+
+        Notes ("this file holds four heating ramps") are information about the
+        data and are counted apart from the points to check. With nothing to
+        check, the quiet line (or the notes) is shown as it is and there is no
+        toggle. Shows and hides only: the banner keeps every line.
+        """
+        btn = getattr(self, "rate_checks_btn", None)
+        if btn is None:
+            return
+        banner = self.rate_warn_banner
+        warnings = list(self.rate_warnings or [])
+        n_notes = sum(1 for w in warnings if w.severity == "info")
+        n_checks = len(warnings) - n_notes
+        if n_checks == 0:
+            btn.setVisible(False)
+            banner.setVisible(True)
+            return
+        n_critical = sum(1 for w in warnings if w.severity == "critical")
+        text = f"⚠ {n_checks} {'point' if n_checks == 1 else 'points'} to check"
+        if n_critical:
+            text += f" ({n_critical} critical)"
+        if n_notes:
+            text += f", {n_notes} {'note' if n_notes == 1 else 'notes'}"
+        btn.setText(f"{text}  ({'hide' if btn.isChecked() else 'show'})")
+        btn.setVisible(True)
+        banner.setVisible(btn.isChecked())
 
     def _rate_addable_note(self) -> str:
         """What "Add segments from current file" would add, right now."""

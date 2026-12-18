@@ -1,51 +1,376 @@
 name: CI
 
+# Runs on every push to main or to a ci-* branch, on every pull request to main, by hand (Actions > CI > Run workflow),
+# and from release.yml (workflow_call) for a v* tag:
+#   lint           ruff, rules F and E9
+#   tests          the suite from source with Python 3.11 on Ubuntu (under Xvfb), Windows and macOS 15 (Apple silicon),
+#                  as two pytest runs one after the other: everything but tests/saxs, then tests/saxs
+#   build-windows  PyInstaller (packaging/prism.spec): version resource, files next to the exe, frozen self-test
+#                  (PRISM.exe --distcheck); Inno Setup: silent per-user install, installed self-test, uninstall;
+#                  portable zip. Artifact PRISM-windows: PRISM-<ver>-windows-x64-setup.exe, PRISM-<ver>-windows-x64.zip
+#   build-macos    PRISM.app for arm64 (macos-15) and x86_64 (macos-15-intel): ad-hoc signature, architecture, measured
+#                  minimum macOS (packaging/min_macos.txt), self-test direct and through `open` (the way Finder starts
+#                  it), disk image. Artifacts PRISM-macos-arm64 and PRISM-macos-x86_64: PRISM-<ver>-macos-<arch>.dmg
+#   test-macos     each disk image on macOS 15, macOS 26 and macOS 15 Intel: mounted read-only, self-test from the
+#                  image, copy to Applications, self-test the Finder way, the quarantine workaround of the first-launch
+#                  note
+# The version is APP_VERSION of core/qt_help.py, read by packaging/specutil.py. Every step that runs the frozen app has
+# a time limit: a frozen app that waits on a window fails the run instead of holding a runner for hours.
+
 on:
   push:
-    branches: [main]
+    branches: [main, "ci-*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+env:
+  PYTHONIOENCODING: utf-8
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-
-      # PySide6 needs libEGL/libGL/libxkbcommon etc. even for the
-      # "offscreen" platform plugin -- not present on a bare ubuntu-latest
-      # runner, and the ImportError this causes aborts pytest collection
-      # entirely (an INTERNALERROR, not a normal test failure).
-      - name: Install Qt runtime libraries
-        uses: tlambert03/setup-qt-libs@v1
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install -r requirements-qt.txt
-          pip install -r requirements-dev.txt
-          pip install -r requirements-xas.txt
-          pip install ruff
-
+      - name: Install ruff
+        run: python -m pip install ruff
       - name: Lint (ruff, F + E9)
         run: ruff check --select F,E9 --exclude EXAMPLES --exclude .git .
 
-      # matplotlib's QtAgg backend independently checks for a real X11/
-      # Wayland display (via _c_internal_utils.display_is_valid()) before
-      # allowing matplotlib.use("QtAgg") to succeed -- unrelated to Qt's
-      # own "offscreen" platform plugin, and this runner has no display
-      # server at all. xvfb-run provides a virtual one so that check
-      # passes; QT_QPA_PLATFORM=offscreen still keeps Qt itself from
-      # trying to actually render through it.
-      - name: Install Xvfb
+  tests:
+    name: tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash                      # bash -e on every OS: a failing pip or pytest line stops the step
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      # PySide6 needs libEGL/libGL/libxkbcommon etc. even for the "offscreen" platform plugin -- not present on a bare
+      # Ubuntu runner, and the ImportError this causes aborts pytest collection entirely (an INTERNALERROR, not a
+      # normal test failure).
+      - name: Qt runtime libraries (Linux)
+        if: runner.os == 'Linux'
+        uses: tlambert03/setup-qt-libs@v1
+      # matplotlib's QtAgg backend independently checks for a real X11/Wayland display (display_is_valid()) before
+      # matplotlib.use("QtAgg") succeeds -- unrelated to Qt's own "offscreen" platform plugin, and the Linux runner has
+      # no display server. xvfb-run provides a virtual one; QT_QPA_PLATFORM=offscreen still keeps Qt from rendering
+      # through it. Windows and macOS need neither.
+      - name: Xvfb (Linux)
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -c packaging/constraints.txt
+          python -m pip install -r requirements-qt.txt -c packaging/constraints.txt
+          python -m pip install -r requirements-dev.txt -c packaging/constraints.txt
+          python -m pip install -r requirements-xas.txt -c packaging/constraints.txt
+          python packaging/specutil.py check-pyside6
+          python -c "import numpy, PySide6; print('numpy', numpy.__version__, '| PySide6', PySide6.__version__)"
+      - name: Tests, everything but tests/saxs
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}python -m pytest -q --ignore=tests/saxs
+      - name: Tests, tests/saxs
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}python -m pytest -q tests/saxs
 
-      - name: Run tests (offscreen Qt platform, under a virtual X display)
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: xvfb-run -a pytest -q
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install (the pins of the requirement files and packaging/constraints.txt, nothing else)
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-qt.txt pyinstaller -c packaging/constraints.txt
+          python packaging/specutil.py check-pyside6
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=$(python packaging/specutil.py version)" >> "$GITHUB_OUTPUT"
+      - name: Freeze (PyInstaller, packaging/prism.spec)
+        timeout-minutes: 30
+        shell: bash
+        run: python -m PyInstaller --noconfirm --clean packaging/prism.spec
+      - name: Version resource, files next to the exe, bundled data
+        timeout-minutes: 5
+        run: |
+          $v = "${{ steps.v.outputs.version }}"
+          $vi = (Get-Item "dist\PRISM\PRISM.exe").VersionInfo
+          "PRISM.exe: $($vi.ProductName) $($vi.ProductVersion) / $($vi.FileVersion), $($vi.CompanyName)"
+          if ($vi.ProductVersion -ne "$v.0" -or $vi.FileVersion -ne "$v.0") { throw "PRISM.exe carries version $($vi.ProductVersion), not $v.0" }
+          foreach ($f in "LICENSE.txt", "INSTALL.txt", "Download-RRUFF-database.bat", "Download-RRUFF-database.ps1",
+                         "Download-AMCSD-structures.bat", "_internal\assets\prism_logo.png",
+                         "_internal\EXAMPLES\Raman_example.txt") {
+            if (-not (Test-Path "dist\PRISM\$f")) { throw "dist\PRISM\$f is missing" }
+          }
+          $mb = [math]::Round(((Get-ChildItem -Recurse dist\PRISM | Measure-Object -Sum Length).Sum) / 1MB)
+          "dist\PRISM: $mb MB"
+      - name: Frozen self-test (PRISM.exe --distcheck)
+        timeout-minutes: 10
+        run: |
+          $log = "dist\PRISM\prism_distcheck.log"
+          if (Test-Path $log) { Remove-Item $log }
+          # PRISM.exe is a windowed program: Start-Process -Wait, or PowerShell does not wait for its exit code
+          $p = Start-Process -FilePath "dist\PRISM\PRISM.exe" -ArgumentList "--distcheck" -Wait -PassThru
+          Get-Content $log -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "distcheck failed (exit code $($p.ExitCode))" }
+          if (-not (Select-String -Path $log -Pattern "OK: distcheck passed" -Quiet)) { throw "the distcheck log has no OK line" }
+          Move-Item $log distcheck-windows-frozen.log            # the build machine's log is not shipped
+      - name: Installer (Inno Setup 6)
+        timeout-minutes: 15
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed" } }
+          & $iscc /Q "/DMyAppVersion=${{ steps.v.outputs.version }}" packaging\prism.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-Item "dist\PRISM-${{ steps.v.outputs.version }}-windows-x64-setup.exe" | Format-List Name, Length
+      - name: Silent per-user install (no administrator rights, %LOCALAPPDATA%\Programs\PRISM)
+        timeout-minutes: 10
+        run: |
+          $setup = (Get-Item "dist\PRISM-${{ steps.v.outputs.version }}-windows-x64-setup.exe").FullName
+          $app = "$env:LOCALAPPDATA\Programs\PRISM"
+          $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$PWD\install.log`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log; throw "install failed ($($p.ExitCode))" }
+          $startLnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\PRISM\PRISM.lnk"
+          foreach ($f in "$app\PRISM.exe", "$app\INSTALL.txt", "$app\LICENSE.txt", "$app\unins000.exe", $startLnk) {
+            if (-not (Test-Path $f)) { throw "$f missing after the install" }
+          }
+      - name: An upgrade keeps the fit models saved by an older PRISM
+        timeout-minutes: 10
+        run: |
+          # Older versions of PRISM saved fit models in _internal\param_models, which every upgrade wipes: the installer
+          # copies them to %USERPROFILE%\.prism\param_models first (packaging\prism.iss, [Code])
+          $setup = (Get-Item "dist\PRISM-${{ steps.v.outputs.version }}-windows-x64-setup.exe").FullName
+          $app = "$env:LOCALAPPDATA\Programs\PRISM"
+          $old = "$app\_internal\param_models"
+          $kept = "$env:USERPROFILE\.prism\param_models"
+          New-Item -ItemType Directory -Force $old | Out-Null
+          Set-Content -Path "$old\ci_rescue.json" -Value '[{"shape": "G"}]' -Encoding ascii
+          # 1. the models cannot be made safe (a FILE stands where the folder must go): the update must refuse and
+          #    leave everything in place, not go ahead and delete them
+          New-Item -ItemType Directory -Force "$env:USERPROFILE\.prism" | Out-Null
+          Set-Content -Path $kept -Value "in the way" -Encoding ascii
+          $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$PWD\upgrade-refused.log`"" -Wait -PassThru
+          if ($p.ExitCode -eq 0) { Get-Content upgrade-refused.log; throw "the update went ahead although the fit models could not be copied" }
+          if (-not (Test-Path "$old\ci_rescue.json")) { throw "the refused update removed the saved fit model" }
+          if (-not (Test-Path "$app\PRISM.exe")) { throw "the refused update removed the installed app" }
+          "refused as it must: exit code $($p.ExitCode)"
+          Remove-Item $kept
+          # 2. the normal case: copied, compared, then the old folder is replaced
+          $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$PWD\upgrade.log`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content upgrade.log; throw "upgrade failed ($($p.ExitCode))" }
+          if (Test-Path "$old\ci_rescue.json") { throw "the upgrade did not replace _internal" }
+          if (-not (Test-Path "$kept\ci_rescue.json")) { Get-Content upgrade.log | Select-String PRISM; throw "the saved fit model was lost in the upgrade" }
+          if ((Get-Content "$kept\ci_rescue.json" -Raw).Trim() -ne '[{"shape": "G"}]') { throw "the saved fit model was altered" }
+          Remove-Item "$kept\ci_rescue.json"
+          "upgrade keeps saved fit models ok"
+      - name: Installed self-test, uninstall
+        timeout-minutes: 10
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\PRISM"
+          $startLnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\PRISM\PRISM.lnk"
+          $p = Start-Process -FilePath "$app\PRISM.exe" -ArgumentList "--distcheck" -Wait -PassThru
+          Get-Content "$app\prism_distcheck.log" -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "installed distcheck failed ($($p.ExitCode))" }
+          Copy-Item "$app\prism_distcheck.log" distcheck-windows-installed.log
+          Start-Process -FilePath "$app\unins000.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+          for ($i = 0; $i -lt 60 -and (Test-Path "$app\PRISM.exe"); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path "$app\PRISM.exe") { throw "uninstall left $app\PRISM.exe" }
+          if (Test-Path $startLnk) { throw "uninstall left $startLnk" }
+          "install / self-test / uninstall ok"
+      - name: Portable zip
+        run: Compress-Archive -Path dist\PRISM -DestinationPath "dist\PRISM-${{ steps.v.outputs.version }}-windows-x64.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PRISM-windows
+          path: |
+            dist/PRISM-*-windows-x64-setup.exe
+            dist/PRISM-*-windows-x64.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: distcheck-windows
+          path: |
+            distcheck-*.log
+            install.log
+            upgrade*.log
+          if-no-files-found: ignore
+
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, arch: arm64}
+          - {runner: macos-15-intel, arch: x86_64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install (the pins of the requirement files and packaging/constraints.txt, nothing else)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-qt.txt pyinstaller -c packaging/constraints.txt
+          python packaging/specutil.py check-pyside6
+      - name: Version
+        id: v
+        run: echo "version=$(python packaging/specutil.py version)" >> "$GITHUB_OUTPUT"
+      - name: Freeze (PyInstaller, packaging/prism.spec)
+        timeout-minutes: 30
+        run: python -m PyInstaller --noconfirm --clean packaging/prism.spec
+      - name: Signature, architecture, measured minimum macOS, Info.plist, bundled data
+        timeout-minutes: 5
+        run: |
+          APP=dist/PRISM.app
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          file "$APP/Contents/MacOS/PRISM"
+          /usr/libexec/PlistBuddy -c 'Print' "$APP/Contents/Info.plist"
+          DECLARED=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")
+          test "$DECLARED" = "$(python packaging/specutil.py min-macos)" || { echo "Info.plist says $DECLARED"; exit 1; }
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "${{ steps.v.outputs.version }}"
+          test -f "$APP/Contents/Resources/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$APP/Contents/Info.plist")"
+          # every bundled Mach-O: none may need a newer macOS than min_macos.txt promises, each carries the arch
+          python packaging/macos_minos.py "$APP" --check packaging/min_macos.txt --arch ${{ matrix.arch }}
+          find "$APP" -name prism_logo.png | grep .
+          find "$APP" -name Raman_example.txt | grep .
+          du -sh "$APP"
+      - name: Self-test, direct (--distcheck)
+        timeout-minutes: 10
+        run: |
+          LOG="$HOME/Library/Logs/PRISM/prism_distcheck.log"
+          rm -f "$LOG"
+          dist/PRISM.app/Contents/MacOS/PRISM --distcheck || { cat "$LOG"; echo "distcheck failed"; exit 1; }
+          cat "$LOG"
+          grep -q "OK: distcheck passed" "$LOG"
+          cp "$LOG" "distcheck-${{ matrix.arch }}-direct.log"
+      - name: Self-test through `open` (LaunchServices, the way Finder starts the app)
+        timeout-minutes: 10
+        run: |
+          LOG="$HOME/Library/Logs/PRISM/prism_distcheck.log"
+          rm -f "$LOG"
+          open -W -n dist/PRISM.app --args --distcheck
+          cat "$LOG"
+          grep -q "frozen=True" "$LOG"
+          grep -q "OK: distcheck passed" "$LOG"
+          cp "$LOG" "distcheck-${{ matrix.arch }}-open.log"
+      - name: The self-tests left the bundle and its signature intact
+        run: codesign --verify --deep --strict --verbose=2 dist/PRISM.app
+      - name: Disk image
+        run: bash packaging/make_dmg.sh dist/PRISM.app "dist/PRISM-${{ steps.v.outputs.version }}-macos-${{ matrix.arch }}.dmg"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PRISM-macos-${{ matrix.arch }}
+          path: dist/PRISM-*-macos-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: distcheck-macos-build-${{ matrix.arch }}
+          path: distcheck-*.log
+          if-no-files-found: ignore
+
+  test-macos:
+    needs: build-macos
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, arch: arm64}
+          - {runner: macos-26, arch: arm64}
+          - {runner: macos-15-intel, arch: x86_64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: packaging
+      - uses: actions/download-artifact@v8
+        with:
+          name: PRISM-macos-${{ matrix.arch }}
+          path: pkg
+      - name: Mount read-only, check the image, architecture, minimum macOS
+        timeout-minutes: 5
+        run: |
+          sw_vers; uname -m
+          MNT="$RUNNER_TEMP/prism-dmg"
+          mkdir -p "$MNT"
+          hdiutil attach -readonly -nobrowse -mountpoint "$MNT" "$(ls pkg/*.dmg)"
+          ls -la "$MNT"
+          test -L "$MNT/Applications"
+          for f in "If macOS blocks PRISM.txt" LICENSE NOTICE.md; do
+            test -f "$MNT/$f" || { echo "$f is missing from the disk image"; exit 1; }
+          done
+          grep -q "Open Anyway" "$MNT/If macOS blocks PRISM.txt"
+          grep -q "xattr -dr com.apple.quarantine" "$MNT/If macOS blocks PRISM.txt"
+          grep -q "macOS $(tr -d '[:space:]' < packaging/min_macos.txt) or later" "$MNT/If macOS blocks PRISM.txt"
+          codesign --verify --deep --strict --verbose=2 "$MNT/PRISM.app"
+          python3 packaging/macos_minos.py "$MNT/PRISM.app" --check packaging/min_macos.txt --arch ${{ matrix.arch }}
+      - name: Self-test from the read-only image (as a double-click without copying would run it)
+        timeout-minutes: 10
+        run: |
+          LOG="$HOME/Library/Logs/PRISM/prism_distcheck.log"
+          rm -f "$LOG"
+          "$RUNNER_TEMP/prism-dmg/PRISM.app/Contents/MacOS/PRISM" --distcheck || { cat "$LOG"; exit 1; }
+          grep -q "OK: distcheck passed" "$LOG"
+          cp "$LOG" "distcheck-${{ matrix.runner }}-image.log"
+          codesign --verify --deep --strict "$RUNNER_TEMP/prism-dmg/PRISM.app"
+          spctl --assess --type execute -vv "$RUNNER_TEMP/prism-dmg/PRISM.app" || echo "Gatekeeper: not notarised (expected; see the first-launch note)"
+          hdiutil detach "$RUNNER_TEMP/prism-dmg"
+      - name: Copy to Applications, self-test the Finder way, quarantine workaround
+        timeout-minutes: 10
+        run: |
+          MNT="$RUNNER_TEMP/prism-dmg"
+          hdiutil attach -readonly -nobrowse -mountpoint "$MNT" "$(ls pkg/*.dmg)"
+          mkdir -p "$HOME/Applications"
+          ditto "$MNT/PRISM.app" "$HOME/Applications/PRISM.app"
+          hdiutil detach "$MNT"
+          codesign --verify --deep --strict "$HOME/Applications/PRISM.app"
+          LOG="$HOME/Library/Logs/PRISM/prism_distcheck.log"
+          rm -f "$LOG"
+          open -W -n "$HOME/Applications/PRISM.app" --args --distcheck
+          grep -q "OK: distcheck passed" "$LOG"
+          cp "$LOG" "distcheck-${{ matrix.runner }}-open.log"
+          lipo -archs "$HOME/Applications/PRISM.app/Contents/MacOS/PRISM" | grep -qw ${{ matrix.arch }}
+          # a downloaded copy carries the quarantine flag; the first-launch note's command removes it
+          xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;" "$HOME/Applications/PRISM.app"
+          xattr -dr com.apple.quarantine "$HOME/Applications/PRISM.app"
+          if xattr -p com.apple.quarantine "$HOME/Applications/PRISM.app" 2>/dev/null; then echo "quarantine flag still set"; exit 1; fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: distcheck-${{ matrix.runner }}-${{ matrix.arch }}
+          path: distcheck-*.log
+          if-no-files-found: ignore

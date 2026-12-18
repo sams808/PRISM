@@ -1,41 +1,74 @@
 PRISM - Platform for Research In Spectroscopy & Materials
 =========================================================
 
-What this installer does
-------------------------
-- Installs PRISM for the current user (no administrator rights needed) under
-  %LOCALAPPDATA%\Programs\PRISM, with a Start-menu entry and an optional
-  desktop icon. Choosing "all users" is offered when the account can elevate.
-- Nothing else is installed: no Python, no services, no file associations.
-- Updating: run the newer setup over the old one; the previous program files
-  are replaced. Your databases, projects and settings are kept.
+PRISM imports, processes and analyses spectra and patterns: Raman, XRD,
+XAS, thermal analysis, SAXS/WAXS and glass compositions.
+
+
+Installing on Windows
+---------------------
+1. Download PRISM-<version>-windows-x64-setup.exe from
+   https://github.com/sams808/PRISM/releases/latest
+2. Run it. If Windows SmartScreen warns that the installer is not
+   code-signed, click "More info", then "Run anyway".
+3. PRISM installs for the current user (no administrator rights needed)
+   under %LOCALAPPDATA%\Programs\PRISM, with a Start-menu entry and an
+   optional desktop icon. "All users" is offered when the account can
+   elevate.
+
+Nothing else is installed: no Python, no services, no file associations.
+
+To update, run the newer setup over the old one. Databases, projects and
+settings are kept.
+
+
+Installing on macOS (Apple silicon and Intel, macOS 14 or later)
+----------------------------------------------------------------
+Open Terminal and run:
+
+  curl -fsSL https://raw.githubusercontent.com/sams808/PRISM/main/packaging/install_mac.sh | bash
+
+The same line updates an existing installation.
+
 
 First start
 -----------
-- The first launch after an install takes longer (Windows scans the new
-  files). Later launches take a few seconds.
-- PRISM opens on its Home page with every module switched off. Switch on the
-  techniques used on this computer (the "Raman station" preset enables Raman,
-  Fitting, Processing and Figures) - the choice is remembered.
-- Reference databases (RRUFF Raman spectra, AMCSD structures) can be
-  downloaded from the Raman ID workspace, or installed from a database pack
-  exported by another PRISM (Home > Import a database pack...). The packs
-  land in %USERPROFILE%\.raman_cache.
+1. The first launch after an install takes longer (Windows scans the new
+   files). Later launches take a few seconds.
+2. PRISM opens on its Home page with every module switched off. Click
+   "Choose modules..." (or Settings > Modules...) and tick the techniques
+   used on this computer. The "Raman station" preset switches on Raman,
+   Fitting, Processing and Figures. The choice is remembered.
+3. Import data with "Import files..." (Ctrl+O), or drop files on the window.
+4. Press F1 for the quick-start guide; Help > Module guides has one guide
+   per technique.
 
-Not in the portable build
--------------------------
-- The XAS normalisation / EXAFS steps (xraylarch) and GlassNet predictions
-  (glasspy) need a Python install of PRISM: see the README on
-  https://github.com/sams808/PRISM.
+Reference databases
+-------------------
+- RRUFF Raman spectra and AMCSD structures: download them from the Raman ID
+  workspace ("Download RRUFF database..."), or install a database pack
+  exported by another PRISM (Settings > Reference databases... >
+  "Import a database pack..."). They are stored in %USERPROFILE%\.raman_cache.
+- XRD card databases: PRISM ships none. Register any QualX-format .sq file
+  you have the rights to use in the XRD ID workspace ("Add database...").
 
-Checking an installation
-------------------------
-- PRISM.exe --distcheck   builds the whole application off-screen, visits
-  every workspace and exits with code 0; the result is written to
-  prism_distcheck.log next to the exe. Run it from a command prompt in the
-  installation folder if PRISM does not start.
+Not in the installed app (Windows or macOS)
+-------------------------------------------
+- The XAS normalisation / EXAFS steps (xraylarch) and the GlassNet
+  predictions (glasspy) need a Python (source) install of PRISM: see the
+  README on https://github.com/sams808/PRISM
+
+If PRISM does not start
+-----------------------
+Open a command prompt in the installation folder and run:
+
+  PRISM.exe --distcheck
+
+It builds the whole application off-screen, visits every workspace and
+exits with code 0; the result is written to prism_distcheck.log next to the
+exe.
 
 Uninstall
 ---------
-- Settings > Apps, or the "Uninstall PRISM" Start-menu entry. Databases,
-  projects and settings are not removed.
+Settings > Apps, or the "Uninstall PRISM" Start-menu entry. Databases,
+projects and settings are not removed.

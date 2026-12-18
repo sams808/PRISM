@@ -1,192 +1,193 @@
 # PRISM — Platform for Research In Spectroscopy & Materials
 
-A desktop application for importing, processing, and analyzing scientific
-spectra: Raman (with mineral identification), XRD (phase identification and
-high-temperature series), XAS/XANES/EXAFS, DTA/DSC/TGA thermal analysis,
-SAXS/WAXS, glass property prediction, and publication figure building.
+PRISM is a desktop application that imports, processes and analyses spectra
+and patterns: Raman (with mineral identification), XRD (phase identification
+and high-temperature series), XAS/XANES/EXAFS, DTA/DSC/TGA thermal analysis,
+SAXS/WAXS, glass property prediction, and publication figures. Data come in
+once, through the Library, and each technique has its own workspace.
 
-The app is PySide6/Qt-based: one main window with a left navigation rail of
-technique workspaces, color-coded by module. Each module (Raman, Fitting,
-XRD, XAS, Thermal, Processing, Figures, SAXS/WAXS, Glass) is switched on or
-off from the **Home** page (or the Modules menu) — a fresh install starts
-with every module off, so a single-technique computer shows exactly the
-workspaces it needs; the choice is remembered per user, and presets apply a
-whole configuration (*Raman station*: Raman, Fitting, Processing, Figures).
+## Install
 
-## Workspaces
+### Windows
 
-| Workspace | What it does |
-|---|---|
-| **Home** | Module cards with Enabled switches and presets; the reference databases installed on this computer, with **Export databases…** / **Import a database pack…** to move them to another PRISM as one folder; quick actions. |
-| **Library** | Import data files (auto-detected parser, or Custom Import with parser/column override): plain XY text/CSV, JCAMP-DX, TA thermal exports, SAXS EDF ASCII, Rigaku `.rasx`, and Thermo OMNIC `.spa` spectra and `.mapx` maps (DXR Raman microscope; maps import as region means plus per-pixel spectra with stage positions). Browse, preview, rename/duplicate/reorder, delete with Undo, Combine/scale (sum, average, weighted subtraction), export as text. Feeds the other workspaces. |
-| **Raman** | Simple Plot: multi-spectrum plotting (separate or stacked), smoothing, color schemes, line/point styles and legend placement, axis controls, CIF Bragg-peak overlays with a per-CIF manager, difference mode, click-to-annotate, automated peak labels and a peak table (position, height, FWHM, area; copy/CSV), multi-spectrum cursor readout, copy plot / copy data to the clipboard, PNG/SVG/PDF export. |
-| **Raman ID** | Identification against RRUFF and **your own reference library**: by peak overlap, or by full-spectrum similarity (Pearson correlation or normalised Euclidean distance; raw, smoothed or derivative spectra; optional x range), with database filters (laser wavelength, oriented/unoriented, high-res vs broad-scan, quality) applied before ranking; shows each candidate's laser excitation wavelength and overlays the reference spectrum — identification is always the user's explicit decision, never automatic. Build the library from spectra you measured (Add query to my library…). RRUFF requires a local cache (see below). |
-| **Peak Fitting** | Single-spectrum peak fitting (Gaussian, pseudo-Voigt, true Voigt, EMG via lmfit): classic one-shot LM or Origin-style stepwise LM, auto peak finding with an adjustable detection limit, click-to-pick peaks, parameter linking, residual subplot, F-test confidence intervals, per-component CSV export, fit reports with R², ±1σ errors and centroids, save/load parameter models. |
-| **Multi-Fit** | Batch fitting: apply a saved parameter model ("recipe" — the same JSON files Peak Fitting saves) to many spectra at once; results table + CSV export. |
-| **Baseline** | Baseline subtraction (arPLS, ALS, polynomial, spline, rubberband) with live preview, drag-to-pick fit regions, per-spectrum settings memory, and batch apply producing `_bl` spectra. |
-| **XRD ID** | QualX-style phase identification over **your own registered card databases** (PRISM ships none — see below): search-match with figure-of-merit ranking, chemistry/source filters, stick-pattern previews, iterative Accept for mixtures, an element-aware card browser, and the Raman↔XRD cross-check. |
-| **HT-XRD** | High-temperature XRD series: import a folder of patterns (temperature from `.rasx` metadata or a Jana-style `???` filename template), temperature-colored waterfall, a Maps tab (heatmap with linear/log/sqrt/power scales, difference maps, 3D surface), and multi-window peak tracking with absence detection and transition flags. |
-| **XAS** | Full XAS/XANES/EXAFS pipeline: EasyXAFS ZIP / CSV / Athena `.prj` import, μ(E) builder with deglitching, Larch normalization and EXAFS/FT, merge/average, difference spectra, linear-combination fitting, PCA species count, edge definer, sample-mass calculator (Hephaestus-style), Athena `.dat`/`.prj` export. Requires `xraylarch` (see `requirements-xas.txt`). |
-| **DTA / Thermal** | Tg determination by three methods (double tangent, parallel tangent, \|dY\| max) with agreement scoring, integration/extrema "Calculs", batch processing with CSV export. |
-| **SAXS/WAXS** | Curve loading and reduction (background subtraction, corrections), Guinier/Porod/correlation-peak analysis, WAXS crystallinity fitting. Raw 2D frames of a beamstopless instrument: inventory and pairing with refined beam centres and lobe/streak diagnostics, sector-aware batch reduction with loading classes and per-mm normalisation, model-free descriptors. Physical fitting of absolute curves with one engine: grain law + high-q base, a model-free gate against a reference curve, then spheres (absolute with a contrast), Teubner-Strey, Debye and unified levels selected by BIC under explicit physical rules, with a robustness pass. Publication figures and xlsx/csv/md tables from a series table, and a headless JSON pipeline (`scripts/saxs_pipeline.py`). See [docs/SAXS_FITTING.md](docs/SAXS_FITTING.md). |
-| **Glass** | Composition-based property calculation: optical basicity Λ (recommended per-oxide values, oxygen-weighted Duffy mixing) and GlassNet machine-learning predictions (~80 properties) from pasted or CSV composition tables. |
-| **Calculations** | 40+ spectrum operations: arithmetic, scaled subtraction, average/median, normalization (max, area, min-max, to a value), interpolation, derivatives (1st–4th), smoothing, despiking (with click-picked spike positions), peak removal, range-mean (simple) baseline, SNV/MSC, x-axis unit conversion (wavelength ⇄ wavenumber ⇄ Raman shift ⇄ eV) and x-axis calibration against reference lines, area/moments, correlation, clustering (KMeans/hierarchical with PCA), and more. |
-| **Figures** | Publication figure building: multi-layer XY builder with per-layer plot types and dual axes, difference plots, 2D/series views (heatmap, contours, 3D waterfall), table plots (histogram, box, violin, correlation matrix), point fitting with a model library, ternary diagrams, Raman+XRD combination figures; Publication/Presentation/Poster style presets. |
+1. Open the [latest release](https://github.com/sams808/PRISM/releases/latest).
+2. Download `PRISM-<version>-windows-x64-setup.exe` and run it.
+   No administrator rights are needed; PRISM installs for the current user
+   with a Start-menu entry and an uninstaller.
+3. Windows SmartScreen may warn that the installer is not code-signed:
+   click **More info**, then **Run anyway**.
 
-Cross-cutting: `.prism` project files (everything survives closing the app;
-legacy project files still load), a Python console (View menu) with the live
-app objects in scope, dark mode by default, background threading for batch
-operations, per-module guides in the Help menu, and keyboard shortcuts
-(Ctrl+O import, Ctrl+S save project, Ctrl+E export, Ctrl+Z undo delete).
+To update, run the newer installer over the old one. Databases, projects and
+settings are kept.
 
-## Installation
+### macOS (Apple silicon and Intel, macOS 14 or later)
+
+Open Terminal and run:
 
 ```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate     Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt          # core science stack
-pip install -r requirements-qt.txt       # PySide6, for the Qt app
-pip install -r requirements-xas.txt      # xraylarch, optional — XAS workspace
-pip install -r requirements-glass.txt    # glasspy, optional — GlassNet predictions (Glass workspace)
-pip install -r requirements-saxs-edf.txt # pyFAI + fabio, optional — raw EDF frame ingestion (SAXS workspace)
-pip install -r requirements-dev.txt      # pytest + pytest-qt, for running the tests
+curl -fsSL https://raw.githubusercontent.com/sams808/PRISM/main/packaging/install_mac.sh | bash
 ```
 
-**Windows shortcut:** `scripts\install.bat` does the equivalent (installs onto
-the system `py -3.11`, no venv) and drops a `PRISM.bat` shortcut on your
-Desktop that launches this checkout directly. `scripts\update.bat` pulls the
-latest code and refreshes dependencies later.
+The script downloads the disk image that matches the Mac from the latest
+release, checks it, installs `PRISM.app` in `/Applications` (or
+`~/Applications`) and opens it. Run the same line again to update.
 
-## Running
+The disk images (`PRISM-<version>-macos-arm64.dmg` for Apple silicon,
+`PRISM-<version>-macos-x86_64.dmg` for Intel) are also on the release page.
+PRISM is not notarised by Apple, so a disk image downloaded with a browser is
+blocked at the first launch: click **Done**, then
+**System Settings › Privacy & Security › Open Anyway**. This is needed once.
+
+### From source (any system)
+
+Python 3.11 is required.
 
 ```bash
+git clone https://github.com/sams808/PRISM.git
+cd PRISM
+python -m venv .venv
+# Windows: .venv\Scripts\activate     macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt -r requirements-qt.txt
 python qt_main.py
 ```
 
-Or double-click `PRISM.bat`.
+Optional extras, each installed the same way:
 
-**Windows installer / portable build (no Python needed):** `build_exe.bat`
-produces `dist/PRISM-<version>-setup.exe` (Inno Setup: per-user install, no
-administrator rights, Start-menu entry, optional desktop icon, uninstaller,
-updates in place) and `dist/PRISM-<version>-win64.zip` (the portable
-`dist/PRISM/` folder, ~350 MB). The build runs `PRISM.exe --distcheck` — an
-off-screen self-test that opens every workspace — before packaging; run it
-yourself on any installation if PRISM does not start (it writes
-`prism_distcheck.log` next to the exe). The frozen build excludes xraylarch
-and glasspy: the Larch-dependent XAS steps and GlassNet predictions need the
-Python route. Building needs PyInstaller and Inno Setup 6
-(`winget install --id JRSoftware.InnoSetup -e --scope user`).
+| File | Adds | Needed for |
+|---|---|---|
+| `requirements-xas.txt` | xraylarch | XAS normalisation, EXAFS and Fourier transform |
+| `requirements-glass.txt` | glasspy | GlassNet predictions (Glass workspace) |
+| `requirements-saxs-edf.txt` | pyFAI, fabio | raw EDF frames (SAXS/WAXS workspace) |
+| `requirements-dev.txt` | pytest, pytest-qt | running the tests |
 
-**Moving the reference databases to another computer** (e.g. the Raman
-spectrometer's PC): Home › **Export databases…** writes the installed
-databases (RRUFF, AMCSD, XRD card databases, CIF folders, your Raman library)
-into one folder; Home › **Import a database pack…** on the other PRISM installs
-them where the app expects them. Share packs only with people who hold the
-same rights to every database in them.
+The installed apps (Windows installer, macOS app) do not include xraylarch
+or glasspy: the Larch-based XAS steps and GlassNet predictions need the
+source install.
 
-Note on startup time: the very first launch after installing or pulling
-compiles bytecode and lets the antivirus scan the scientific stack — allow
-it a minute. Subsequent launches take a few seconds.
+On Windows, `scripts\install.bat` does the same on the system `py -3.11`
+(no venv) and puts a `PRISM.bat` shortcut on the Desktop;
+`scripts\update.bat` later pulls the latest code and refreshes the
+dependencies.
 
-## XRD card databases (XRD ID workspace)
+## First steps
 
-PRISM ships **no** XRD reference data. Instead, download whichever card
-database you have the rights to use — any QualX-format `.sq` file works —
-and register it in the XRD ID workspace with **Add database…** (or **Add
-folder…** to register several at once):
+1. **Switch on your modules.** A fresh install starts with every technique
+   module off. On the Home page click **Choose modules…** (or
+   **Settings › Modules…**) and tick the techniques used on this computer,
+   or pick a preset (**Raman station** = Raman, Fitting, Processing,
+   Figures). The choice is remembered per user.
+2. **Import data.** **Import files…** (`Ctrl+O`) or drop files on the window.
+   Unrecognised files go through **Custom import…** (`Ctrl+I`), where the
+   parser and the X/Y columns are chosen by hand.
+3. **Open a workspace** in the left rail. Derived spectra (baseline-subtracted,
+   combined, fitted…) are written back to the Library as new entries.
+4. **Save the session.** **File › Save project as…** (`Ctrl+S`) writes one
+   `.prism` file that holds the data themselves, so it still opens when the
+   original files have moved.
+5. **Read the guide.** `F1` opens the quick-start guide; **Help › Module
+   guides** holds one guide per technique. The same text is in
+   [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
-- A **QualX-format** `.sq` is converted once into PRISM's indexed format
-  (stored under `~/.raman_cache/xrd_id/imported/`; minutes for hundreds of
-  thousands of cards, then searches take ~1 s).
-- A **PRISM-format** `.sq` (e.g. an indexed file shared by a colleague) is
-  registered in place, no copy.
-- Any number of registered databases can be enabled at once; one search
-  probes them all, and every hit reports its database, source tag, and
-  original card code.
+## Workspaces
 
-Respect the license of every database you register: only pass a converted
-`.sq` to people covered by the same rights you downloaded it under, and
-never post licensed database content publicly.
+| Workspace | What it is for |
+|---|---|
+| **Home** | Quick actions, one card per enabled module, the reference databases on this computer. |
+| **Library** | Import (plain XY/CSV, JCAMP-DX, TA SDT thermal exports, SAXS EDF ASCII, Rigaku `.rasx`, Thermo OMNIC `.spa` and `.mapx`), preview, rename, combine, export as text, undo. |
+| **Raman** | The Raman workbench: plot and compare; baselines, normalisation, smoothing, despiking, unit conversion, calibration; peak tables and integration; recorded processing sequences; export of data and plots. |
+| **Raman ID** | Mineral identification against RRUFF and your own reference library, by peak positions or whole-spectrum similarity, with database filters and iterative Accept for mixtures. |
+| **Peak Fitting** | Gaussian, pseudo-Voigt, Voigt and EMG peak fitting with bounds, links, F-test confidence intervals and saved models; classic or Origin-style stepwise Levenberg-Marquardt. |
+| **Multi-Fit** | One saved model fitted to many spectra at once; results table and CSV. |
+| **Baseline** | arPLS, ALS, polynomial, spline and rubberband baselines with preview and batch apply. |
+| **XRD ID** | QualX-style search-match over card databases you register (PRISM ships none) and your own CIF folders; iterative Accept, Rietveld CIF export, Raman↔XRD cross-check. |
+| **HT-XRD** | Temperature series: waterfall, heatmaps and difference maps, peak tracking with absence detection and transition flags. |
+| **XAS** | EasyXAFS / CSV / Athena import, μ(E) with deglitching, Larch normalisation and EXAFS, averaging, PCA, combinatorial LCF with reports, sample-mass calculator, Athena export. |
+| **DTA / Thermal** | DTA / DSC / TGA: glass transition by three methods, cyclic programs, multi-rate kinetics. |
+| **SAXS/WAXS** | 1D curves and raw 2D frames: reduction, Guinier/Porod/peak analysis, WAXS crystallinity, physically constrained fits, series figures, headless pipeline ([docs/SAXS_FITTING.md](docs/SAXS_FITTING.md)). |
+| **Glass** | Optical basicity and GlassNet property predictions from composition tables. |
+| **Calculations** | The spectrum toolbox: arithmetic, normalisation, transforms, smoothing, derivatives, unit conversion, calibration, linear-combination fitting, statistics, clustering. |
+| **Figures** | Publication figures: multi-layer XY plots with CIF stick rows, maps, table plots, point fitting, ternaries, Raman↔XRD figures; export at exact size and dpi. |
 
-## Building the RRUFF database cache (Raman ID workspace)
+## Reference databases
 
-The Raman ID workspace needs a one-time local ingest of the RRUFF Raman
-database (https://rruff.net — please cite: Lafuente, Downs, Yang & Stone (2015),
-"The power of databases: the RRUFF project"). Three ways to build it —
-**no Python install is needed for any of them**:
+**RRUFF and AMCSD (Raman ID).** In the Raman ID workspace, click
+**Download RRUFF database…** (and **Download AMCSD structures…** for XRD
+overlays). The download runs in the background, needs no Python, and can be
+re-run if interrupted. Without opening the interface:
+`Download-RRUFF-database.bat` next to `PRISM.exe` (it runs
+`PRISM.exe --build-rruff-cache`; progress in `rruff_download.log`), or, from
+source, `python qt_main.py --build-rruff-cache`. The cache lands in
+`~/.raman_cache/rruff/` (about 1.2 GB for about 28,000 spectra of about
+2,500 minerals). Please cite RRUFF: Lafuente, Downs, Yang & Stone (2015),
+"The power of databases: the RRUFF project".
 
-1. **In the app** (simplest): open the Raman ID workspace and click
-   **Download RRUFF database…** (and, for the XRD-overlay button,
-   **Download AMCSD structures…**). Downloads run in the background and can
-   be re-run if interrupted.
-2. **Portable exe, without opening the GUI**: double-click
-   `Download-RRUFF-database.bat` (or the `.ps1`) next to `PRISM.exe` —
-   these just run `PRISM.exe --build-rruff-cache` headlessly. Progress is
-   logged to `rruff_download.log` in the same folder. `Download-AMCSD-structures.bat`
-   is the CIF-overlay counterpart.
-3. **From source**: `python qt_main.py --build-rruff-cache` (add
-   `--categories excellent_oriented fair_oriented ...` to fetch only some
-   quality tiers), or in Python directly:
-   ```python
-   # from the repository root
-   from raman import rruff_science as rs
-   rs.download_and_build_rruff_cache()   # downloads + indexes in one call
-   ```
+**XRD card databases (XRD ID).** PRISM ships no XRD reference data. Register
+any QualX-format `.sq` file you have the rights to use with
+**Add database…** (or **Add folder…**), or a folder of your own CIFs with
+**Add CIF folder…**. A QualX-format file is converted once into PRISM's
+indexed format under `~/.raman_cache/xrd_id/imported/` (minutes for hundreds
+of thousands of cards; searches then take about a second). A PRISM-format
+`.sq` is used in place. Respect the licence of every database: pass a
+converted file only to people covered by the same rights, and never post
+licensed content publicly.
 
-Any of these lands the cache in `~/.raman_cache/rruff/` (~1.2 GB for the
-full database, ~28,000 spectra / ~2,500 minerals) and it's loaded
-automatically by the Raman ID workspace. The downloaded ZIPs are kept
-under `~/.raman_cache/rruff/downloads/` so a re-run resumes instead of
-re-downloading everything.
-
-## Running the tests
-
-```bash
-pytest
-```
-
-## Repository layout
-
-Science layer (framework-agnostic, fully tested — no GUI imports):
-- `io_universal.py` — pluggable parser framework (XY text, TA SDT, SAXS EDF, Rigaku `.rasx`, JCAMP-DX, …)
-- `cif_tools.py` — CIF parsing + Bragg peak generation (disk-cached)
-- `dta_science.py` — Tg/derivative/integration math
-- `fitting_science.py` — lmfit peak models, fitting entry point, peak finding
-- `xas_science.py` / `xas_mass.py` — XAS/XANES/EXAFS engine + sample-mass calculator
-- `rruff_science.py` — RRUFF database ingest + match ranking + pack/unpack
-- `xrd_id_science.py` — XRD search-match engine + database registry
-- `htxrd_science.py` — HTXRD series loading + peak tracking + transition flagging
-- `calc_science.py` / `cluster_science.py` / `spectrum_math.py` / `baseline_science.py` — the Calculations toolbox
-- `glass_science.py` — optical basicity + GlassNet wrapper
-- `figures_science.py` — point-fit models, ternary geometry, style presets
-- `saxs/core/` — SAXS/WAXS: curve model, reduction, frame inventory and sector reduction, descriptors, physical fitting ([docs/SAXS_FITTING.md](docs/SAXS_FITTING.md), API in [docs/SAXS_API.md](docs/SAXS_API.md))
-- `project_io.py` — `.prism` project files
-
-Qt layer:
-- `qt_main.py` — entry point; `qt_shell.py` — main window/navigation/modules
-- `qt_widgets.py` (shared plot widget with debounced redraws), `qt_theme.py`,
-  `qt_models.py` (Spectrum/SpectrumLibrary), `qt_settings_store.py`,
-  `qt_exception_hook.py`, `qt_worker.py`, `qt_help.py`
-- One `qt_*.py` per workspace
+**Moving databases to another computer.** **Settings › Reference
+databases… › Export databases…** writes everything installed (RRUFF, AMCSD,
+XRD databases, CIF folders, your Raman library) into one folder; **Import a
+database pack…** on the other PRISM installs it. Share a pack only with
+people who hold the same rights to every database in it. Databases cannot
+live in this repository (GitHub rejects files over 100 MB).
 
 ## Troubleshooting
 
-If a file fails to import in the Library, the parser registry may have
-misdetected the format — check `io_universal.py`'s parser list; every parser
-records its decision in the returned metadata (`selected_parser`).
+| Symptom | Fix |
+|---|---|
+| A workspace is missing from the left rail | Its module is off: **Settings › Modules…** |
+| A file is not recognised, or the wrong column is read | **Custom import…** (`Ctrl+I`): choose the parser and the X/Y columns |
+| XAS normalisation says Larch is required | Use the source install with `requirements-xas.txt` (Larch is not in the installed apps) |
+| **GlassNet predict** is greyed out | Install `requirements-glass.txt` in a source install |
+| Fitted widths are half the literature values | The "FWHM" fields of Peak Fitting are HWHM: double them |
+| PRISM does not start (Windows) | Run `PRISM.exe --distcheck` from a command prompt in the install folder; it writes `prism_distcheck.log` |
+| PRISM does not start (macOS) | Run `/Applications/PRISM.app/Contents/MacOS/PRISM --distcheck` in Terminal; it writes `~/Library/Logs/PRISM/prism_distcheck.log` |
+| macOS blocks the first launch | **System Settings › Privacy & Security › Open Anyway** (once), or install with the Terminal line above |
+| First launch is slow | The antivirus scans the new files once; later launches take a few seconds |
 
-## Sharing the local databases with colleagues
+## For developers
 
-Reference databases are single files once built/registered:
+**Tests:** `pip install -r requirements-dev.txt`, then `pytest`.
 
-| Database | File | Share it? |
-|---|---|---|
-| XRD ID | the registered `.sq` files (see `~/.raman_cache/xrd_id/`) | **Only within the license of each database** — a converted `.sq` carries the original database's content, so hand it only to people covered by the same rights (USB/network drive), and never post licensed content publicly. |
-| RRUFF Raman | run `rruff_science.pack_rruff_database()` → one `rruff_pack.sq` (~1 GB) | Yes, with attribution (Lafuente et al. 2015). Import on the other machine with `rruff_science.unpack_rruff_database(path)`. |
+**User guide:** the in-app help (`core/qt_help.py`) is the single source.
+After editing it, run `python tools/make_user_guide.py` to regenerate
+`docs/USER_GUIDE.md`.
 
-These files cannot live in this git repository: GitHub hard-rejects files
-over 100 MB (and LFS quotas don't fit multi-GB scientific databases).
-Rebuild from your own downloads instead, or copy the single files directly.
+**Windows build:** `build_exe.bat` builds the PyInstaller folder
+`dist/PRISM/` (from `packaging/prism.spec`), runs its off-screen self-test
+(`PRISM.exe --distcheck`), then packages an Inno Setup installer and a
+portable zip in `dist/`. It needs PyInstaller and Inno Setup 6
+(`winget install --id JRSoftware.InnoSetup -e --scope user`).
+
+**macOS build:** `bash packaging/build_mac.sh` builds `dist/PRISM.app` and
+its disk image on a Mac (arm64 on Apple silicon, x86_64 on Intel).
+
+**Repository layout:**
+
+- `qt_main.py`: entry point.
+- `core/`: main window and modules (`qt_shell.py`), Home page, Library,
+  file parsers (`io_universal.py`), project files (`project_io.py`),
+  database packs, help (`qt_help.py`), shared widgets and helpers.
+- `raman/`: Raman workbench, Raman ID, RRUFF ingest, OMNIC readers, CIF tools.
+- `processing/`: Baseline, Calculations, Peak Fitting, Multi-Fit.
+- `xrd/`: XRD ID search-match engine and HT-XRD.
+- `xas/`: XAS engine, LCF, sample mass.
+- `dta/`: thermal analysis.
+- `saxs/`: SAXS/WAXS workspace; `saxs/core/` holds the science
+  ([docs/SAXS_FITTING.md](docs/SAXS_FITTING.md), API in
+  [docs/SAXS_API.md](docs/SAXS_API.md)).
+- `glass/`, `figures/`: Glass and Figures workspaces.
+- `scripts/`: install/update scripts, database download scripts, the
+  headless SAXS pipeline.
+- `packaging/`: installer configuration.
+- `tests/`: the test suite.
 
 ## License
 

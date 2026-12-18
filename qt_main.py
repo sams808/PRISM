@@ -37,6 +37,29 @@ def _configure_headless_stdio() -> None:
         sys.stderr = open(os.devnull, "w")
 
 
+def _cli_log_dir() -> str:
+    """Where the headless CLI paths write their logs: next to the exe/script,
+    except in the frozen macOS app, whose folder is inside PRISM.app (a file
+    added there breaks the app's code signature, and /Applications or a
+    mounted disk image may be read-only): ~/Library/Logs/PRISM there."""
+    if sys.platform == "darwin" and getattr(sys, "frozen", False):
+        return os.path.join(os.path.expanduser("~"), "Library", "Logs", "PRISM")
+    return os.path.dirname(os.path.abspath(sys.argv[0]))
+
+
+def _use_macos_system_certificates() -> None:
+    """The frozen macOS app's OpenSSL looks for the CA certificates where the
+    build machine's Python kept them, a path a user's Mac may not have:
+    every HTTPS download (RRUFF, AMCSD, COD) would then fail certificate
+    verification.
+    macOS ships its root certificates as /etc/ssl/cert.pem; point OpenSSL
+    there unless the user chose a file."""
+    cert = "/etc/ssl/cert.pem"
+    if (sys.platform == "darwin" and getattr(sys, "frozen", False)
+            and "SSL_CERT_FILE" not in os.environ and os.path.isfile(cert)):
+        os.environ["SSL_CERT_FILE"] = cert
+
+
 def _cli_log(log_path: str):
     """A log function for the headless CLI paths: prints (safe — stdio is
     already guarded by the time this is used) AND appends to a log file
@@ -48,6 +71,7 @@ def _cli_log(log_path: str):
         line = f"{datetime.datetime.now():%H:%M:%S} {msg}"
         print(line)
         try:
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
             with open(log_path, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except OSError:
@@ -62,7 +86,7 @@ def _cli_build_rruff_cache(argv, log=None) -> int:
     directly from main()."""
     import raman.rruff_science as rs
 
-    log = log or _cli_log(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "rruff_download.log"))
+    log = log or _cli_log(os.path.join(_cli_log_dir(), "rruff_download.log"))
     categories = None
     if "--categories" in argv:
         categories = argv[argv.index("--categories") + 1:]
@@ -81,7 +105,7 @@ def _cli_build_amcsd_cache(argv, log=None) -> int:
     workspace's "Overlay candidate's XRD (CIF)" button."""
     import raman.rruff_science as rs
 
-    log = log or _cli_log(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "amcsd_download.log"))
+    log = log or _cli_log(os.path.join(_cli_log_dir(), "amcsd_download.log"))
     try:
         n = rs.download_and_build_amcsd_cache(log=log)
         log(f"DONE: {n} CIF structures indexed.")
@@ -104,7 +128,7 @@ def _cli_distcheck(argv, log=None) -> int:
     # throw-away settings file, never in this user's own settings (2.8.0 did,
     # and a checked installation woke up with all modules enabled)
     os.environ["PRISM_SETTINGS_DIR"] = tempfile.mkdtemp(prefix="prism_distcheck_")
-    log = log or _cli_log(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "prism_distcheck.log"))
+    log = log or _cli_log(os.path.join(_cli_log_dir(), "prism_distcheck.log"))
     t0 = time.time()
     try:
         from PySide6.QtWidgets import QApplication
@@ -166,6 +190,7 @@ def _cli_distcheck(argv, log=None) -> int:
 
 def main() -> int:
     _configure_headless_stdio()
+    _use_macos_system_certificates()
 
     argv = sys.argv[1:]
     if "--build-rruff-cache" in argv:

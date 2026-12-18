@@ -1,0 +1,17 @@
+# Constraints for every pip install of CI (tests and frozen builds) and of packaging/build_mac.sh:
+#   pip install -r requirements.txt -r requirements-qt.txt -c packaging/constraints.txt
+# The requirement files pin PRISM's own dependencies; this file adds what they do not say.
+#
+# PySide6 releases that must never be installed (packaging/specutil.py BAD_PYSIDE6 holds the same list and stops a
+# build that would bundle one):
+#   6.12.0: on Linux with Python 3.11 every Signal.emit loses a reference to True; the interpreter dies after enough
+#           signals.
+#   6.12.1: spin boxes draw their text with a wrong inset.
+# 6.12's macOS binaries also need macOS 26 (measured with packaging/macos_minos.py on another app of the group).
+PySide6!=6.12.0,!=6.12.1
+PySide6-Essentials!=6.12.0,!=6.12.1
+PySide6-Addons!=6.12.0,!=6.12.1
+shiboken6!=6.12.0,!=6.12.1
+# build tools (not bundled): the versions of the Windows builds made so far (build_exe.bat, Python 3.11)
+pyinstaller==6.11.1
+pyinstaller-hooks-contrib==2025.0

@@ -163,16 +163,15 @@ def test_the_tab_order_is_tg_program_calculs_export(qtbot, dta_cycles_path):
     """Program sits at index 1, and the tabs around it are where MERGED_DECISIONS
     M5 puts them.
 
-    "Rate series" was inserted at index 3 by the rate-series step, exactly where
-    this test's earlier revision said it would land, and this list was updated
-    with it — the assertion that matters is that Program is still second and
-    "Export / Batch" is still last, i.e. that the insertion moved no existing tab
-    relative to the others. Nothing in `qt_dta.py` addresses a tab by number.
+    The 2.10 rework renamed "Calculs" to "Peaks / area", "Rate series" to
+    "Kinetics" and "Export / Batch" to "Export" without moving any tab: Program
+    is still second and Export still last. Nothing in `qt_dta.py` addresses a
+    tab by number.
     """
     widget = DtaWorkspace(records=[_record(dta_cycles_path)])
     qtbot.addWidget(widget)
     labels = [widget.tabs.tabText(i) for i in range(widget.tabs.count())]
-    assert labels == ["Tg", "Program", "Calculs", "Rate series", "Export / Batch"]
+    assert labels == ["Tg", "Program", "Peaks / area", "Kinetics", "Export"]
     assert widget.tabs.tabText(1) == "Program"
 
 
@@ -451,7 +450,8 @@ def test_the_warnings_name_control_lost_and_the_target_gap(qtbot, dta_cycles_pat
     # All of it is on screen, marked, and visually distinct.
     shown = widget.program_warning_label.text()
     assert shown.count("⚠") == len(lines)
-    assert "color:" in widget.program_warning_label.styleSheet()
+    # Amber "check" tone from the theme (QLabel#CheckNote), not an inline red.
+    assert widget.program_warning_label.objectName() == "CheckNote"
 
 
 def test_the_partial_last_segment_is_reported(qtbot, dta_cycles_path):
@@ -613,7 +613,8 @@ def test_loading_a_wrong_mth_does_not_override_orgmethod(qtbot, dta_cycles_path,
     assert "DOES NOT MATCH" in lines[0]            # first, above every other finding
     assert "Where they differ" in lines[1]
     assert "rate 20.00 vs 5.00" in lines[1]
-    assert "color:" in widget.program_warning_label.styleSheet()
+    # Amber "check" tone from the theme (QLabel#CheckNote), not an inline red.
+    assert widget.program_warning_label.objectName() == "CheckNote"
 
 
 def test_a_real_mth_for_another_run_is_a_mismatch_too(qtbot, dta_example_path,

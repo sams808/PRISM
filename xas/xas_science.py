@@ -123,8 +123,9 @@ def require_larch():
     except Exception as exc:
         raise ImportError(
             "Larch is required for this step (normalization/EXAFS).\n"
-            "Note: the portable PRISM.exe deliberately does not bundle Larch — "
-            "run the app via PRISM.bat (Python install) for Larch-based steps.\n"
+            "Note: the installed PRISM app (Windows setup or zip, macOS disk image) deliberately does not bundle "
+            "Larch — run PRISM from a Python install (PRISM.bat on Windows, python qt_main.py elsewhere) "
+            "for Larch-based steps.\n"
             f"Import error: {exc}"
         ) from exc
 

@@ -14,6 +14,8 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
+import sys
 from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
@@ -58,10 +60,119 @@ _LINK_COL = 21  # Origin-style "share this FWHM with peak N" (1-based in UI, bla
 SHAPES = ["G", "GL", "V", "EMG"]
 
 
+def _packaged_model_dir() -> str:
+    """Where a PACKAGED app (Windows setup / zip, macOS .app) keeps saved fit
+    models: a per-user folder, next to the other per-user PRISM data."""
+    return os.path.join(os.path.expanduser("~"), ".prism", "param_models")
+
+
 def _default_model_dir() -> str:
     # this file lives in processing/, so param_models/ is one level up at repo root
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(repo_root, "param_models")
+    legacy = os.path.join(repo_root, "param_models")
+    if not getattr(sys, "frozen", False):
+        return legacy
+    # Packaged app: "next to the code" is inside the application itself
+    # (_internal\ on Windows, which every upgrade wipes -- saved models were
+    # lost at each update up to 2.9.0; inside PRISM.app on macOS, where a new
+    # file breaks the code signature and /Applications may be read-only).
+    # Models found at the old place are copied out once, never overwritten.
+    user_dir = _packaged_model_dir()
+    if not os.path.isabs(user_dir):
+        return legacy           # no home folder is defined: stay where the models are
+    if not os.path.isdir(legacy) or _already_copied_out(legacy, user_dir):
+        return user_dir
+    problems = _copy_models_out(legacy, user_dir)
+    if not problems:
+        _note_copied_out(legacy, user_dir)
+        return user_dir
+    # Not every model could be copied: keep using the old folder, where all of
+    # them still are, instead of showing a list with some missing. The copy is
+    # tried again at the next call; the reason is said once per session.
+    message = (f"PRISM: {len(problems)} saved fit model(s) could not be copied to "
+               f"{user_dir}: {'; '.join(problems)}. They stay in {legacy}, a folder "
+               "that an update of PRISM replaces: copy it somewhere safe.")
+    if message not in _reported:
+        _reported.add(message)
+        print(message)
+    return legacy
+
+
+_reported: set = set()      # copy problems already printed in this session
+
+
+# Written in the per-user folder once the models of an app folder are all
+# copied: the copy is done ONCE. Without it, a model edited or deleted
+# afterwards would differ from its old copy at every start and come back as
+# "name (2)".
+_COPIED_MARKER = ".copied_from_app_folder"
+
+
+def _already_copied_out(legacy: str, user_dir: str) -> bool:
+    try:
+        with open(os.path.join(user_dir, _COPIED_MARKER), encoding="utf-8") as fh:
+            done = {os.path.normcase(line.strip()) for line in fh if line.strip()}
+    except OSError:
+        return False
+    return os.path.normcase(os.path.abspath(legacy)) in done
+
+
+def _note_copied_out(legacy: str, user_dir: str) -> None:
+    try:
+        with open(os.path.join(user_dir, _COPIED_MARKER), "a", encoding="utf-8") as fh:
+            fh.write(os.path.abspath(legacy) + "\n")
+    except OSError:
+        pass    # the models ARE copied; without the note the (harmless) check runs again next start
+
+
+def _same_bytes(a: str, b: str) -> bool:
+    try:
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            return fa.read() == fb.read()
+    except OSError:
+        return False
+
+
+def _copy_models_out(legacy: str, user_dir: str) -> List[str]:
+    """Copy every model of `legacy` into `user_dir`; return what could not be
+    copied (empty when all of them are safe there).
+
+    Never overwrites: a model of the same name with other content is kept
+    beside it as "name (2).json". Never leaves a half-written file under a
+    model's name: the copy is written as .part, compared with the original,
+    then renamed.
+    """
+    try:
+        os.makedirs(user_dir, exist_ok=True)
+        names = sorted(n for n in os.listdir(legacy) if n.lower().endswith(".json"))
+    except OSError as exc:
+        return [f"{user_dir} ({exc})"]
+    problems = []
+    for name in names:
+        src = os.path.join(legacy, name)
+        stem = name[:-5]
+        dst = os.path.join(user_dir, stem + ".json")
+        n = 1
+        while os.path.exists(dst) and not _same_bytes(src, dst) and n < 100:
+            n += 1
+            dst = os.path.join(user_dir, f"{stem} ({n}).json")
+        if os.path.exists(dst):
+            if not _same_bytes(src, dst):
+                problems.append(f"{name} (100 models of that name already)")
+            continue            # already there, same content
+        part = dst + ".part"
+        try:
+            shutil.copy2(src, part)
+            if not _same_bytes(src, part):
+                raise OSError("the copy differs from the original")
+            os.replace(part, dst)
+        except OSError as exc:
+            problems.append(f"{name} ({exc})")
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+    return problems
 
 
 def list_model_names(model_dir: Optional[str] = None) -> List[str]:

@@ -13,3 +13,5 @@ EXAMPLES/** -text
 # Windows batch files run through cmd.exe, which expects CRLF
 *.bat text eol=crlf
 *.ps1 text eol=crlf
+# shell scripts run on macOS (bash), where a CR at a line end breaks them
+*.sh text eol=lf

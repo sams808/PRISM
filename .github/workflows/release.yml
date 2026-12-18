@@ -1,0 +1,89 @@
+name: release
+
+# A v* tag gives a DRAFT GitHub release; publishing it stays a decision of the author (Releases > the draft > Edit >
+# Publish release).
+#   check-tag  the tag is 'v' + APP_VERSION of core/qt_help.py, and docs/RELEASE_NOTES_v<version>.md exists
+#   ci         the whole of ci.yml (lint, tests, frozen builds, installer and disk-image tests) through workflow_call, so
+#              a release is made only from builds that passed every check
+#   publish    the four files, SHA256SUMS.txt and notes.md (packaging/release_notes.py: the release-notes file, then the
+#              downloads, the one-line macOS install and the first-launch notes) into a draft release:
+#              gh release create --draft --verify-tag, or gh release upload --clobber when the draft exists already
+# Assets: PRISM-<ver>-windows-x64-setup.exe, PRISM-<ver>-windows-x64.zip, PRISM-<ver>-macos-arm64.dmg,
+#         PRISM-<ver>-macos-x86_64.dmg, SHA256SUMS.txt
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check-tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag names APP_VERSION of core/qt_help.py, and docs/RELEASE_NOTES_v<version>.md exists
+        id: v
+        run: |
+          VER="$(python3 packaging/specutil.py version)"
+          if [ "$GITHUB_REF_NAME" != "v$VER" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match APP_VERSION $VER of core/qt_help.py (expected v$VER)"
+            exit 1
+          fi
+          test -f "docs/RELEASE_NOTES_v$VER.md" || { echo "::error::docs/RELEASE_NOTES_v$VER.md is missing"; exit 1; }
+          python3 packaging/release_notes.py "$VER" > /dev/null
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: check-tag
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    needs: [check-tag, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: PRISM-*
+          path: assets
+          merge-multiple: true
+      - name: Assets, checksums, notes
+        env:
+          VER: ${{ needs.check-tag.outputs.version }}
+        run: |
+          ls -la assets
+          for a in "PRISM-$VER-windows-x64-setup.exe" "PRISM-$VER-windows-x64.zip" \
+                   "PRISM-$VER-macos-arm64.dmg" "PRISM-$VER-macos-x86_64.dmg"; do
+            test -f "assets/$a" || { echo "::error::missing asset $a"; exit 1; }
+          done
+          (cd assets && sha256sum PRISM-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          python3 packaging/release_notes.py "$VER" notes.md
+          cat notes.md
+      - name: Draft release (never published here)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VER: ${{ needs.check-tag.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
+              echo "::error::release $TAG is already published; its assets are left alone"
+              exit 1
+            fi
+            gh release upload "$TAG" assets/* --clobber
+            gh release edit "$TAG" --draft --title "PRISM $VER" --notes-file notes.md
+          else
+            gh release create "$TAG" assets/* --draft --verify-tag --title "PRISM $VER" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json isDraft,name,assets --jq '{draft: .isDraft, name: .name, assets: [.assets[].name]}'

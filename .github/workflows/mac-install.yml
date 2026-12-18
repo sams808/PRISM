@@ -1,0 +1,89 @@
+# The one-line macOS install (packaging/install_mac.sh), run the way a user runs it (curl ... | bash, here pinned to
+# this commit) on fresh GitHub macOS runners: Apple silicon (macOS 15 and 26) and Intel (macOS 15). It installs the
+# latest published release, then checks the installed app: signature, no quarantine flag, the version, the architecture,
+# a launch the Finder way (open, LaunchServices) with the self-test (--distcheck), an update over the installed copy,
+# a per-user folder, and the refusal to replace a running PRISM. Runs after every published release, and by hand
+# (Actions > mac-install > Run workflow). It needs a published release that carries the macOS disk images.
+name: mac-install
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash        # bash -eo pipefail: a failed curl in 'curl ... | bash' fails the step
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, arch: arm64}
+          - {runner: macos-26, arch: arm64}
+          - {runner: macos-15-intel, arch: x86_64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      LINE_URL: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/packaging/install_mac.sh
+    steps:
+      - name: The one line, as typed in Terminal (no PRISM on this Mac yet), with the self-test
+        timeout-minutes: 15
+        run: |
+          sw_vers; uname -m
+          test ! -e /Applications/PRISM.app
+          curl -fsSL "$LINE_URL" | PRISM_NO_OPEN=1 PRISM_SELFTEST=1 bash
+      - name: Installed, signed, not quarantined, the latest release, on this architecture
+        run: |
+          APP=/Applications/PRISM.app
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          if xattr -p com.apple.quarantine "$APP" 2>/dev/null; then echo "the installed app is quarantined"; exit 1; fi
+          LATEST="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/${{ github.repository }}/releases/latest)"
+          LATEST="${LATEST##*/tag/v}"
+          GOT="$(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString)"
+          echo "latest release $LATEST, installed $GOT"
+          test "$GOT" = "$LATEST"
+          lipo -archs "$APP/Contents/MacOS/PRISM" | grep -qw ${{ matrix.arch }}
+      - name: Opens the Finder way (LaunchServices), self-test
+        timeout-minutes: 10
+        run: |
+          LOG="$HOME/Library/Logs/PRISM/prism_distcheck.log"
+          rm -f "$LOG"
+          open -W -n /Applications/PRISM.app --args --distcheck
+          cat "$LOG"
+          grep -q "OK: distcheck passed" "$LOG"
+          cp "$LOG" distcheck-open.log
+      - name: The same line again updates the installed copy
+        timeout-minutes: 10
+        run: |
+          BEFORE="$(stat -f %i /Applications/PRISM.app)"        # inode: ditto keeps the image's times
+          curl -fsSL "$LINE_URL" | PRISM_NO_OPEN=1 bash
+          AFTER="$(stat -f %i /Applications/PRISM.app)"
+          test "$AFTER" != "$BEFORE"
+          test -z "$(ls -d /Applications/.PRISM-*-installing.app 2>/dev/null)"
+          codesign --verify --deep --strict /Applications/PRISM.app
+      - name: A folder of one's own (an account that cannot write /Applications)
+        timeout-minutes: 10
+        run: |
+          curl -fsSL "$LINE_URL" | PRISM_NO_OPEN=1 PRISM_INSTALL_DIR="$HOME/Applications" bash
+          codesign --verify --deep --strict "$HOME/Applications/PRISM.app"
+          defaults read "$HOME/Applications/PRISM.app/Contents/Info.plist" CFBundleShortVersionString
+      - name: A running PRISM is never closed by force
+        timeout-minutes: 5
+        run: |
+          open -n /Applications/PRISM.app
+          for i in $(seq 1 60); do pgrep -x PRISM >/dev/null && break; sleep 1; done
+          pgrep -x PRISM
+          if curl -fsSL "$LINE_URL" | PRISM_NO_OPEN=1 bash; then echo "installed over a running PRISM"; exit 1; fi
+          pkill -x PRISM || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mac-install-${{ matrix.runner }}
+          path: distcheck-*.log
+          if-no-files-found: ignore

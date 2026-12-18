@@ -159,12 +159,13 @@ def _codes(widget):
 
 def test_the_tab_order_is_the_merged_decision(qtbot, dta_example_path):
     """M5 spells the order out: Tg | Program | Calculs | Rate series |
-    Export / Batch. Pinned as a whole tuple rather than "Rate series is at
+    Export / Batch, renamed in 2.10 to Tg | Program | Peaks / area | Kinetics |
+    Export without moving any tab. Pinned as a whole tuple rather than "Rate series is at
     index 3", because the thing that matters is that the three existing tabs
     did not move."""
     widget = _workspace(qtbot, dta_example_path)
     titles = tuple(widget.tabs.tabText(i) for i in range(widget.tabs.count()))
-    assert titles == ("Tg", "Program", "Calculs", "Rate series", "Export / Batch")
+    assert titles == ("Tg", "Program", "Peaks / area", "Kinetics", "Export")
     assert widget.tabs.widget(3) is widget._rate_tab
 
 
@@ -192,7 +193,7 @@ def test_tab_switch_shows_the_rate_canvas_and_switches_back(qtbot, dta_example_p
     assert widget.plot_stack.currentIndex() == PLOT_PAGE_RATE
     widget.tabs.setCurrentIndex(0)
     assert widget.plot_stack.currentIndex() == PLOT_PAGE_MAIN
-    widget.tabs.setCurrentIndex(_tab_index(widget, "Export / Batch"))
+    widget.tabs.setCurrentIndex(_tab_index(widget, "Export"))
     assert widget.plot_stack.currentIndex() == PLOT_PAGE_MAIN
 
 
