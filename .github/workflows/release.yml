@@ -55,18 +55,19 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: PRISM-*
-          path: assets
+          # not "assets": that is the repository's icon folder, and its images were attached too
+          path: release-files
           merge-multiple: true
       - name: Assets, checksums, notes
         env:
           VER: ${{ needs.check-tag.outputs.version }}
         run: |
-          ls -la assets
+          ls -la release-files
           for a in "PRISM-$VER-windows-x64-setup.exe" "PRISM-$VER-windows-x64.zip" \
                    "PRISM-$VER-macos-arm64.dmg" "PRISM-$VER-macos-x86_64.dmg"; do
-            test -f "assets/$a" || { echo "::error::missing asset $a"; exit 1; }
+            test -f "release-files/$a" || { echo "::error::missing asset $a"; exit 1; }
           done
-          (cd assets && sha256sum PRISM-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd release-files && sha256sum PRISM-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           python3 packaging/release_notes.py "$VER" notes.md
           cat notes.md
       - name: Draft release (never published here)
@@ -81,9 +82,9 @@ jobs:
               echo "::error::release $TAG is already published; its assets are left alone"
               exit 1
             fi
-            gh release upload "$TAG" assets/* --clobber
+            gh release upload "$TAG" release-files/* --clobber
             gh release edit "$TAG" --draft --title "PRISM $VER" --notes-file notes.md
           else
-            gh release create "$TAG" assets/* --draft --verify-tag --title "PRISM $VER" --notes-file notes.md
+            gh release create "$TAG" release-files/* --draft --verify-tag --title "PRISM $VER" --notes-file notes.md
           fi
           gh release view "$TAG" --json isDraft,name,assets --jq '{draft: .isDraft, name: .name, assets: [.assets[].name]}'

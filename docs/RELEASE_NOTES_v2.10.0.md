@@ -29,6 +29,7 @@ PRISM 2.10.0 — the Thermal page reworked for first-time users, macOS builds wi
 - The first font of the interface exists on each system (Segoe UI on Windows, Helvetica Neue on macOS, DejaVu Sans on Linux).
 - The icons of the plot toolbar and the radio buttons are drawn in the colours of the theme. They took the colours of the system instead: on a computer in light mode, PRISM's dark theme showed black toolbar icons on a dark bar, and on a dark-mode computer the light theme hid the unticked radio buttons.
 - Scroll bars are drawn in the colours of the theme (a plain track and a rounded handle) in place of the hatched bars of the classic Windows style.
+- XAS: the Athena `.prj` export failed without a message on a new installation from source (`requirements-xas.txt`): Larch needs the `six` package without declaring it, and it no longer arrived with the other packages. It is now installed with Larch.
 
 ## Saved fit models survive an update
 
